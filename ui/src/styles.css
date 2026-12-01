@@ -101,6 +101,11 @@ body {
 	font-weight: 600;
 	cursor: pointer;
 }
+#add-form button.secondary {
+	background: none;
+	color: var(--txt);
+	border: 1px solid var(--line);
+}
 #add-form button:disabled { opacity: 0.5; cursor: default; }
 #add-msg { font-size: 12px; }
 #add-msg.err { color: #f4685f; }

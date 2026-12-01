@@ -17,7 +17,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AgentsViewComponent } from './agents-view';
 import { NotifyService } from './notify.service';
 import type { ScreenSpot } from './pixel/layout';
-import type { AddSocietyReply, AgentListReply, Manager, PreviewReply, Society } from './protocol';
+import type { AddSocietyReply, AgentListReply, PickFolderReply, Manager, PreviewReply, Society } from './protocol';
 import { SkillsViewComponent } from './skills-view';
 import { SocietyComponent } from './society';
 import { TerminalComponent } from './terminal';
@@ -64,9 +64,12 @@ type NoticeKind = 'ok' | 'err' | 'busy' | '';
           type="text"
           autocomplete="off"
           spellcheck="false"
-          placeholder="C:\\chemin\\vers\\un\\projet   ou   https://github.com/owner/repo.git"
+          placeholder="/chemin/vers/un/projet   ou   https://github.com/owner/repo.git"
           [disabled]="addBusy()"
         />
+        <button type="button" class="secondary" [disabled]="addBusy()" (click)="pickFolder()">
+          Parcourir…
+        </button>
         <button type="submit" [disabled]="addBusy()">Ajouter</button>
         <span id="add-msg" [class]="noticeKind()">{{ notice() }}</span>
       </form>
@@ -268,7 +271,11 @@ export class App {
     const form = event.target as HTMLFormElement;
     const input = form.querySelector('input');
     const target = input?.value.trim() ?? '';
-    if (!target) return;
+    if (!target) {
+      this.say('choisis un dossier (Parcourir…) ou colle un chemin / une URL', 'err');
+      input?.focus();
+      return;
+    }
 
     this.addBusy.set(true);
     // A clone can take minutes; say so rather than looking frozen.
@@ -294,6 +301,27 @@ export class App {
     } else {
       this.say(r.error ?? 'échec', 'err');
     }
+  }
+
+  /** The browser cannot see absolute paths, so the daemon opens the system picker. */
+  async pickFolder(): Promise<void> {
+    this.addBusy.set(true);
+    this.say('sélecteur de dossier ouvert…', 'busy');
+    const r = await this.village.send<PickFolderReply>({ type: 'society:pick' });
+    this.addBusy.set(false);
+    if (!r.ok) {
+      this.say(r.error ?? 'sélecteur indisponible', 'err');
+      return;
+    }
+    if (r.cancelled || !r.path) {
+      this.say('', '');
+      return;
+    }
+    const input = document.getElementById('add-input') as HTMLInputElement | null;
+    if (input) input.value = r.path;
+    this.say('', '');
+    // Picking a folder is the decision; asking for a second click adds nothing.
+    input?.form?.requestSubmit();
   }
 
   async removeSociety(s: Society): Promise<void> {

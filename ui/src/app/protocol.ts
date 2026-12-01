@@ -115,6 +115,7 @@ export type OutboundMessage =
   | { type: 'ping' }
   | { type: 'society:list' }
   | { type: 'society:add'; target: string }
+  | { type: 'society:pick' }
   | { type: 'society:remove'; id: string }
   | { type: 'society:setAgents'; societyId: string; names: string[] }
   | { type: 'society:setSkills'; societyId: string; names: string[] }
@@ -280,6 +281,11 @@ export interface AddSocietyReply extends Reply {
   cloned?: boolean;
   /** The folder was not a repository and the daemon made it one. */
   initialised?: boolean;
+}
+
+export interface PickFolderReply extends Reply {
+  path?: string;
+  cancelled?: boolean;
 }
 
 /** A blocker worth telling the user about, pushed on the `alert` event. */

@@ -22,6 +22,7 @@ import { createPtyPool } from '../claude/pty.mjs';
 import { createPool, hire, stopManager, dismissManager, wakeManager } from '../model/hiring.mjs';
 import { createPreviews } from '../model/preview.mjs';
 import { findEditor, openFolder } from '../model/open.mjs';
+import { pickFolder } from '../model/pick.mjs';
 import { isShellId, resolveShell, shellId } from '../model/shell.mjs';
 import { environmentReport, sanitizedEnv } from '../claude/session.mjs';
 import {
@@ -348,6 +349,8 @@ async function handleMessage(msg, { db, root, ptys, pool, reaper, previews, onSt
 				if (r.ok) pool?.replenish([societyOf(r.id)].filter(Boolean));
 				return r;
 			}
+			case 'society:pick':
+				return pickFolder();
 			case 'society:remove':
 				return removeSociety(db, msg.id);
 			case 'society:setAgents': {
