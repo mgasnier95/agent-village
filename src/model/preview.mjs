@@ -94,6 +94,10 @@ const PORT_FLAG = [
 	/\bnuxt(?:i)?\b[^|&]*\bdev\b/,
 	/\bastro\s+dev\b/,
 	/\bwebpack(?:-dev-server)?\s+serve\b/,
+	// Expo ignores PORT, then asks "Use port 8082 instead?" in a mode where
+	// nobody can answer, and gives up: the Metro of the main checkout already
+	// holds 8081.
+	/\bexpo\s+start\b/,
 ];
 
 export function wantsPortFlag(commandLine) {
@@ -114,6 +118,126 @@ export function runArgs({ manager, script, line, port }) {
 	if (manager === 'npm') args.push('--');
 	args.push('--port', String(port));
 	return args;
+}
+
+/** Folders never searched for a .NET project: build output and dependencies. */
+const SKIP_DIRS = new Set(['bin', 'obj', 'node_modules', '.git', 'coveragereport', 'docker']);
+
+function csprojs(dir, depth = 3) {
+	const found = [];
+	const walk = (d, n) => {
+		let entries;
+		try {
+			entries = fs.readdirSync(d, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const e of entries) {
+			if (e.isDirectory()) {
+				if (n > 0 && !SKIP_DIRS.has(e.name) && !e.name.startsWith('.')) walk(path.join(d, e.name), n - 1);
+			} else if (e.name.endsWith('.csproj')) {
+				found.push(path.join(d, e.name));
+			}
+		}
+	};
+	walk(dir, depth);
+	return found;
+}
+
+/**
+ * A .NET project that serves HTTP: an Azure Functions app (a `host.json`
+ * beside the .csproj) or an ASP.NET one (the Web SDK). Test projects and
+ * libraries are skipped: they serve nothing.
+ */
+export function detectDotnet(dir) {
+	const candidates = csprojs(dir).filter((f) => !/test/i.test(path.basename(f)));
+	for (const file of candidates) {
+		const home = path.dirname(file);
+		const text = fs.readFileSync(file, 'utf8');
+		if (fs.existsSync(path.join(home, 'host.json')) || /AzureFunctionsVersion/.test(text)) {
+			return { ok: true, kind: 'functions', cwd: home, project: file };
+		}
+		if (/Sdk="Microsoft\.NET\.Sdk\.Web"/.test(text)) {
+			return { ok: true, kind: 'aspnet', cwd: home, project: file };
+		}
+	}
+	return { ok: false, error: candidates.length ? 'aucun projet .NET web ou Azure Functions ici' : null };
+}
+
+/**
+ * How to start this project, on which port: the process to spawn, where, and
+ * the line shown to the user. Node first, then .NET.
+ */
+export function launchPlan(dir, port) {
+	const node = detectDev(dir);
+	if (node.ok) {
+		return {
+			ok: true,
+			bin: node.manager,
+			args: runArgs({ manager: node.manager, script: node.script, line: node.line, port }),
+			portForced: wantsPortFlag(node.line),
+			cwd: dir,
+			command: `${node.manager} run ${node.script}`,
+		};
+	}
+	const net = detectDotnet(dir);
+	if (net.ok && net.kind === 'functions') {
+		// Azure Functions Core Tools: `dotnet run` would start the worker with
+		// no host in front of it, and nothing would answer HTTP.
+		return { ok: true, bin: 'func', args: ['start', '--port', String(port)], portForced: true, cwd: net.cwd, command: 'func start' };
+	}
+	if (net.ok) {
+		return {
+			ok: true,
+			bin: 'dotnet',
+			args: ['run', '--project', net.project, '--urls', `http://localhost:${port}`],
+			portForced: true,
+			cwd: net.cwd,
+			command: `dotnet run --project ${path.basename(net.project)}`,
+		};
+	}
+	if (net.error) return { ok: false, error: net.error };
+	return node;
+}
+
+/**
+ * Local config files git ignores, copied from the main checkout into a
+ * worktree that lacks them.
+ *
+ * A worktree is a fresh checkout: `local.settings.json`, `.env.local` and the
+ * like are not in it, and a project that needs them fails on start with an
+ * error that says nothing about why. They are the user's own files on the
+ * user's own machine; the copy never overwrites one that is already there.
+ */
+const LOCAL_CONFIG = /^(\.env(\..+)?|local\.settings\.json|appsettings\.[^/]*local[^/]*\.json)$/i;
+
+export function copyLocalConfig(fromRepo, toDir) {
+	if (!fromRepo || !toDir || path.resolve(fromRepo) === path.resolve(toDir)) return [];
+	let out;
+	try {
+		out = execFileSync('git', ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'], {
+			cwd: fromRepo,
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'ignore'],
+			maxBuffer: 16 * 1024 * 1024,
+		});
+	} catch {
+		return [];
+	}
+	const copied = [];
+	for (const rel of out.split(/\r?\n/)) {
+		if (!rel || rel.endsWith('/') || !LOCAL_CONFIG.test(path.basename(rel))) continue;
+		if (rel.split('/').some((part) => SKIP_DIRS.has(part))) continue;
+		const dest = path.join(toDir, rel);
+		if (fs.existsSync(dest) || !fs.existsSync(path.dirname(dest))) continue;
+		try {
+			fs.copyFileSync(path.join(fromRepo, rel), dest);
+			copied.push(rel);
+		} catch {
+			/* unreadable: the start will say what is missing */
+		}
+	}
+	return copied;
 }
 
 function packageManager(dir) {
@@ -282,7 +406,7 @@ export function createPreviews({
 		}
 	};
 
-	async function start({ id, dir, label = '' }) {
+	async function start({ id, dir, label = '', repoPath = null }) {
 		if (!id) return { ok: false, error: 'cible inconnue' };
 		if (!dir || !fs.existsSync(dir)) return { ok: false, error: 'dossier introuvable' };
 
@@ -293,11 +417,14 @@ export function createPreviews({
 			return { ok: true, preview: slim(live), already: true };
 		}
 
-		const found = detectDev(dir);
-		if (!found.ok) return found;
+		// A worktree lacks the git-ignored local config of its repository.
+		const copied = copyLocalConfig(repoPath, dir);
+		if (copied.length) log(`aperçu ${label || id} : config locale recopiée (${copied.join(', ')})`);
 
 		const port = await freePort();
-		const command = `${found.manager} run ${found.script}`;
+		const plan = launchPlan(dir, port);
+		if (!plan.ok) return plan;
+		const command = plan.command;
 
 		/*
 		 * `npm`/`pnpm`/`yarn` are .cmd shims on Windows, which execFile cannot
@@ -305,22 +432,13 @@ export function createPreviews({
 		 * the pattern refused everywhere else in this codebase. `cmd.exe /c` keeps
 		 * the arguments a vector.
 		 */
-		const run = runArgs({
-			manager: found.manager,
-			script: found.script,
-			line: found.line,
-			port,
-		});
-
 		const win = process.platform === 'win32';
-		const [bin, argv] = win
-			? ['cmd.exe', ['/c', found.manager, ...run]]
-			: [found.manager, run];
+		const [bin, argv] = win ? ['cmd.exe', ['/c', plan.bin, ...plan.args]] : [plan.bin, plan.args];
 
 		let child;
 		try {
 			child = spawn(bin, argv, {
-				cwd: dir,
+				cwd: plan.cwd,
 				windowsHide: true,
 				stdio: ['ignore', 'pipe', 'pipe'],
 				// A process group on POSIX, so the whole tree can be killed at once.
@@ -359,6 +477,12 @@ export function createPreviews({
 			/** An announced URL, believed only once something answers on it. */
 			candidate: null,
 			candidatePort: null,
+			/**
+			 * The port was given on the command line, so the server listens
+			 * there. Any other local URL in its output is something it talks TO
+			 * (a storage emulator, a database), not where it can be seen.
+			 */
+			portForced: Boolean(plan.portForced),
 		};
 		running.set(id, rec);
 		log(`aperçu ${label || id} : ${command} (port ${port})`);
@@ -379,7 +503,12 @@ export function createPreviews({
 			 * connection there.
 			 */
 			if (!rec.url || rec.guessed) {
-				const url = findUrl(text);
+				let url = findUrl(text);
+				if (url && rec.portForced) {
+					// Ours, at its root: Azure Functions announces each function's
+					// route, and the first one is no page to land on.
+					url = Number(/:(\d+)/.exec(url)?.[1]) === rec.port ? url.replace(/^(https?:\/\/[^/]+).*$/, '$1/') : null;
+				}
 				if (url && url === rec.url && rec.guessed) {
 					// It says what we had already connected to: deduction confirmed,
 					// and it stops being labelled a deduction.

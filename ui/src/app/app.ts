@@ -15,12 +15,18 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AgentsViewComponent } from './agents-view';
+import { IconComponent, LogoComponent } from './icon';
 import { NotifyService } from './notify.service';
 import type { ScreenSpot } from './pixel/layout';
 import type { AddSocietyReply, AgentListReply, PickFolderReply, Manager, PreviewReply, Society } from './protocol';
 import { SkillsViewComponent } from './skills-view';
+import { ProceduresViewComponent } from './procedures-view';
+import { ProceduresService } from './procedures.service';
 import { SocietyComponent } from './society';
 import { TerminalComponent } from './terminal';
+import { TicketsViewComponent } from './tickets-view';
+import { TicketsPanelComponent } from './tickets-panel';
+import { TicketsService } from './tickets.service';
 import { SocietyPanelComponent } from './society-panel';
 import { VillageCanvasComponent } from './village-canvas';
 import { VillageService } from './village.service';
@@ -33,32 +39,61 @@ type NoticeKind = 'ok' | 'err' | 'busy' | '';
   imports: [
     AgentsViewComponent,
     SkillsViewComponent,
+    ProceduresViewComponent,
     SocietyComponent,
     SocietyPanelComponent,
     TerminalComponent,
+    TicketsViewComponent,
+    TicketsPanelComponent,
     VillageCanvasComponent,
+    IconComponent,
+    LogoComponent,
   ],
   template: `
     <header id="bar">
-      <h1>Agent&nbsp;Village</h1>
+      <div class="brand">
+        <app-logo />
+        <h1>Agent Village</h1>
+      </div>
       <div id="counts">
         @for (p of pills(); track p.label) {
-          <span class="pill" [class.alarm]="p.alarm" [hidden]="p.hidden">
-            <b>{{ p.n }}</b><span>{{ p.label }}</span>
-          </span>
+          @if (!p.hidden) {
+            <span class="pill" [attr.data-kind]="p.kind" [class.alarm]="p.alarm">
+              <i class="pill-dot"></i><b>{{ p.n }}</b><span>{{ p.label }}</span>
+            </span>
+          }
         }
       </div>
-      @if (notify.canAsk()) {
-        <button id="notify" type="button" (click)="notify.ask()">Activer les notifications</button>
-      }
-      <button id="add-toggle" type="button" [disabled]="broken()" (click)="toggleAdd()">
-        + Société
-      </button>
-      <span id="link" title="état du flux" [class]="linkClass()">{{ linkLabel() }}</span>
+      <div class="bar-actions">
+        @if (notify.canAsk()) {
+          <button id="notify" class="bar-btn icon" type="button" title="Activer les notifications" (click)="notify.ask()">
+            <app-icon name="bell" />
+            <i class="bar-badge"></i>
+          </button>
+        }
+        <div class="bar-group">
+          <button id="add-toggle" class="bar-btn" type="button" [class.on]="adding()" [disabled]="broken()" (click)="toggleAdd()">
+            <app-icon name="plus" [size]="14" /> Projet
+          </button>
+          <button id="soc-create" class="bar-btn" type="button" [disabled]="broken()" (click)="createSociety()">
+            <app-icon name="building" [size]="14" /> Société
+          </button>
+        </div>
+        <span id="link" title="état du flux" [class]="linkClass()"><i></i>{{ linkLabel() }}</span>
+      </div>
     </header>
 
     @if (adding() || notice()) {
       <form id="add-form" (submit)="addSociety($event)">
+        <!-- Which society the project joins. None yet: the daemon creates the
+             default one with the first project. -->
+        @if (societies().length) {
+          <select id="add-society" [disabled]="addBusy()" title="la société qui accueille ce projet">
+            @for (s of societies(); track s.id) {
+              <option [value]="s.id" [selected]="s.id === selected()">{{ s.name }}</option>
+            }
+          </select>
+        }
         <input
           id="add-input"
           type="text"
@@ -77,40 +112,68 @@ type NoticeKind = 'ok' | 'err' | 'busy' | '';
 
     <div id="shell">
       <nav id="sidebar">
+        <span class="sb-section">Voir</span>
         <button type="button" [class.on]="view() === 'village'" (click)="view.set('village')">
-          <span class="sb-icon">🏘</span><span class="sb-label">Village</span>
+          <app-icon class="sb-icon" name="village" /><span class="sb-label">Village</span>
         </button>
         <button type="button" [class.on]="view() === 'list'" (click)="view.set('list')">
-          <span class="sb-icon">▤</span><span class="sb-label">Liste</span>
+          <app-icon class="sb-icon" name="list" /><span class="sb-label">Liste</span>
+          @if (memberCount()) { <span class="sb-count">{{ memberCount() }}</span> }
         </button>
+        <button type="button" [class.on]="view() === 'tickets'" (click)="view.set('tickets')">
+          <app-icon class="sb-icon" name="ticket" /><span class="sb-label">Tickets</span>
+        </button>
+        <span class="sb-section">Bibliothèque</span>
         <button type="button" [class.on]="view() === 'agents'" (click)="view.set('agents')">
-          <span class="sb-icon">👥</span><span class="sb-label">Sous-agents</span>
+          <app-icon class="sb-icon" name="agents" /><span class="sb-label">Sous-agents</span>
         </button>
         <button type="button" [class.on]="view() === 'skills'" (click)="view.set('skills')">
-          <span class="sb-icon">📘</span><span class="sb-label">Skills</span>
+          <app-icon class="sb-icon" name="skills" /><span class="sb-label">Skills</span>
         </button>
+        <button type="button" [class.on]="view() === 'procedures'" (click)="view.set('procedures')">
+          <app-icon class="sb-icon" name="rules" /><span class="sb-label">Procédures</span>
+        </button>
+        <div class="sb-foot">
+          @for (s of societies(); track s.id) {
+            <button type="button" class="sb-soc" [class.on]="view() === 'village' && selected() === s.id" (click)="view.set('village'); ticketsFor.set(null); selected.set(s.id)">
+              <i class="sb-soc-mark"></i><span class="sb-label">{{ s.name }}</span>
+              <span class="sb-count">{{ s.projects.length }}</span>
+            </button>
+          }
+        </div>
       </nav>
 
       @if (view() === 'agents') {
         <app-agents-view />
+      } @else if (view() === 'tickets') {
+        <app-tickets-view [societies]="societies()" />
       } @else if (view() === 'skills') {
         <app-skills-view />
+      } @else if (view() === 'procedures') {
+        <app-procedures-view />
       } @else if (view() === 'village' && !broken()) {
         <!-- The map replaces the cards; the list view keeps the dense read. -->
         <app-village-canvas
           [societies]="societies()"
           [previews]="previews()"
           (managerClick)="onManagerClick($event)"
-          (societyClick)="selected.set($event.id)"
+          (societyClick)="ticketsFor.set(null); selected.set($event.id)"
           (screenClick)="onScreenClick($event)"
           (screenStop)="onScreenStop($event)"
+          (ticketsClick)="ticketsFor.set($event.id); selected.set(null)"
         />
-        @if (selectedSociety(); as s) {
+        @if (ticketsSociety(); as s) {
+          <app-tickets-panel [society]="s" (close)="ticketsFor.set(null)" (openTickets)="ticketsFor.set(null); view.set('tickets')" />
+        } @else if (selectedSociety(); as s) {
           <app-society-panel
             [society]="s"
+            [societies]="societies()"
             (close)="selected.set(null)"
-            (remove)="removeSociety(s); selected.set(null)"
+            (remove)="removeSociety(s)"
             (hire)="hireManager(s, $event)"
+            (memberClick)="onManagerClick($event)"
+            (openTickets)="view.set('tickets')"
+            (openProcedures)="openProcedures($event)"
           />
         }
       } @else {
@@ -149,8 +212,8 @@ npm start</pre>
         </div>
       } @else if (!societies().length) {
         <p class="empty">
-          Aucune société. Ajoute un dépôt avec « + Société », puis embauche un manager : il
-          travaillera dans son propre worktree.
+          Aucune société. Ajoute un projet avec « + Projet » (une société par défaut est créée),
+          puis embauche un manager sur un ou plusieurs projets : il coordonne un dev par projet.
         </p>
       } @else {
         @for (s of societies(); track s.id) {
@@ -175,7 +238,14 @@ export class App {
   protected readonly notify = inject(NotifyService);
   private readonly terminal = viewChild.required(TerminalComponent);
 
-  readonly view = signal<'village' | 'list' | 'agents' | 'skills'>('village');
+  readonly view = signal<'village' | 'list' | 'tickets' | 'agents' | 'skills' | 'procedures'>('village');
+  private readonly procedures = inject(ProceduresService);
+
+  /** From a society's settings: the library, on one procedure or a new one. */
+  openProcedures(focus: string): void {
+    this.procedures.focus.set(focus);
+    this.view.set('procedures');
+  }
 
   /** Template names offered when hiring; loaded once, refreshed on view. */
   readonly agentNames = signal<string[]>([]);
@@ -191,6 +261,10 @@ export class App {
 
   /** Kept as an id, not an object: the world is replaced every tick. */
   readonly selected = signal<string | null>(null);
+  /** The society whose ticket board was clicked on the map: its tickets panel is open. */
+  readonly ticketsFor = signal<string | null>(null);
+  readonly ticketsSociety = computed(() => this.societies().find((s) => s.id === this.ticketsFor()) ?? null);
+  private readonly ticketsSvc = inject(TicketsService);
   readonly selectedSociety = computed(
     () => this.societies().find((s) => s.id === this.selected()) ?? null,
   );
@@ -215,25 +289,58 @@ export class App {
         return 'hors ligne';
     }
   });
+  readonly memberCount = computed(() => this.societies().reduce((n, s) => n + s.managers.length, 0));
+
   readonly linkClass = computed(() => (this.village.link() === 'online' ? 'on' : ''));
 
   readonly pills = computed(() => {
     const c = this.village.world().counts;
     return [
-      { label: 'au travail', n: c.working, alarm: false },
-      { label: 'bloqués', n: c.blocked, alarm: true },
-      { label: 'terminés', n: c.done, alarm: false },
-      { label: 'inactifs', n: c.idle, alarm: false },
-      { label: 'total', n: c.total, alarm: false },
+      { label: 'au travail', kind: 'working', n: c.working + (c.thinking ?? 0), alarm: false },
+      { label: 'bloqués', kind: 'blocked', n: c.blocked, alarm: true },
+      { label: 'terminés', kind: 'done', n: c.done, alarm: false },
+      { label: 'en attente', kind: 'idle', n: c.idle, alarm: false },
+      { label: 'arrêtés', kind: 'orphan', n: c.orphan ?? 0, alarm: false },
+      { label: 'agents', kind: 'total', n: c.total, alarm: false },
     ].map((p) => ({
       ...p,
       alarm: p.alarm && p.n > 0,
-      hidden: !p.n && p.label !== 'total',
+      hidden: !p.n && p.kind !== 'total',
     }));
   });
 
   constructor() {
+    // A mission started from a ticket, wherever: show its society, whose
+    // panel opens the mission form on that ticket.
+    effect(() => {
+      const p = this.ticketsSvc.pending();
+      if (!p) return;
+      this.view.set('village');
+      this.ticketsFor.set(null);
+      this.selected.set(p.societyId);
+    });
     this.village.alert$.pipe(takeUntilDestroyed()).subscribe((a) => this.notify.notify(a));
+
+    /*
+     * A mission that just finished: one notification, on the transition only.
+     * The first world seen is the baseline — a mission already done when the
+     * page opened is not news.
+     */
+    let doneBefore: Set<string> | null = null;
+    effect(() => {
+      const done = new Map<string, string>();
+      for (const s of this.societies()) {
+        for (const m of s.managers) {
+          if (!m.missionDone || !m.missionId) continue;
+          const mission = s.missions?.find((x) => x.id === m.missionId);
+          done.set(m.missionId, mission?.title || m.mission || 'Mission');
+        }
+      }
+      if (doneBefore && this.village.link() === 'online') {
+        for (const [id, title] of done) if (!doneBefore.has(id)) this.notify.missionDone(id, title);
+      }
+      if (this.village.link() === 'online') doneBefore = new Set(done.keys());
+    });
 
     // What piled up while no page was open: one summary, not a burst of stale
     // notifications.
@@ -270,6 +377,7 @@ export class App {
     event.preventDefault();
     const form = event.target as HTMLFormElement;
     const input = form.querySelector('input');
+    const societyId = (form.querySelector('#add-society') as HTMLSelectElement | null)?.value || undefined;
     const target = input?.value.trim() ?? '';
     if (!target) {
       this.say('choisis un dossier (Parcourir…) ou colle un chemin / une URL', 'err');
@@ -281,17 +389,18 @@ export class App {
     // A clone can take minutes; say so rather than looking frozen.
     this.say(target.includes('://') ? 'clonage en cours…' : 'lecture du dépôt…', 'busy');
 
-    const r = await this.village.send<AddSocietyReply>({ type: 'society:add', target });
+    const r = await this.village.send<AddSocietyReply>({ type: 'project:add', target, societyId });
     this.addBusy.set(false);
 
     if (r.ok) {
       // Initialising a repository writes to the user's folder, so it is said
       // out loud rather than folded into a plain "ajouté".
+      const where = r.societyName ? ` dans « ${r.societyName} »` : '';
       const what = r.cloned
-        ? `cloné : ${r.name}`
+        ? `cloné : ${r.name}${where}`
         : r.initialised
-          ? `dépôt git initialisé — ajouté : ${r.name}`
-          : `ajouté : ${r.name}`;
+          ? `dépôt git initialisé — ajouté : ${r.name}${where}`
+          : `ajouté : ${r.name}${where}`;
       this.say(what, 'ok');
       if (input) input.value = '';
       setTimeout(() => {
@@ -307,7 +416,7 @@ export class App {
   async pickFolder(): Promise<void> {
     this.addBusy.set(true);
     this.say('sélecteur de dossier ouvert…', 'busy');
-    const r = await this.village.send<PickFolderReply>({ type: 'society:pick' });
+    const r = await this.village.send<PickFolderReply>({ type: 'project:pick' });
     this.addBusy.set(false);
     if (!r.ok) {
       this.say(r.error ?? 'sélecteur indisponible', 'err');
@@ -325,19 +434,47 @@ export class App {
   }
 
   async removeSociety(s: Society): Promise<void> {
-    if (!confirm('Retirer cette société du village ?\n\nLe dépôt reste sur le disque.')) return;
+    if (
+      !confirm(
+        `Retirer la société « ${s.name} » du village ?\n\nSes projets en sortent aussi. Les dépôts restent sur le disque.`,
+      )
+    )
+      return;
     const r = await this.village.send({ type: 'society:remove', id: s.id });
-    if (!r.ok) this.say(r.error ?? 'échec du retrait', 'err');
+    if (!r.ok) {
+      this.say(r.error ?? 'échec du retrait', 'err');
+      return;
+    }
+    if (this.selected() === s.id) this.selected.set(null);
+  }
+
+  /** A society is only a name until projects are added to it. */
+  async createSociety(): Promise<void> {
+    const name = prompt('Nom de la nouvelle société :');
+    if (!name?.trim()) return;
+    const r = await this.village.send<AddSocietyReply>({ type: 'society:create', name });
+    if (!r.ok) {
+      this.say(r.error ?? 'création impossible', 'err');
+      return;
+    }
+    this.selected.set(String(r['id'] ?? ''));
+    this.view.set('village');
+    this.say(`société créée : ${r.name} — ajoute-lui des projets`, 'ok');
+    setTimeout(() => this.say('', ''), 3000);
   }
 
   async hireManager(
     s: Society,
-    req: { mission: string; agents: string[]; skills?: string[] },
+    req: { mission: string; title?: string; branch?: string; attachments?: string[]; projectIds: string[]; agents: string[]; skills?: string[] },
   ): Promise<void> {
     const r = await this.village.send({
       type: 'manager:hire',
       societyId: s.id,
+      projectIds: req.projectIds,
       mission: req.mission,
+      title: req.title,
+      branch: req.branch,
+      attachments: req.attachments,
       agents: req.agents,
       /*
        * An absent list is not an empty one. The map panel always sends a set,
@@ -376,7 +513,7 @@ export class App {
       return;
     }
 
-    const target = s.managerId ? { managerId: s.managerId } : { societyId: s.societyId ?? '' };
+    const target = s.managerId ? { managerId: s.managerId } : { projectId: s.projectId ?? '' };
     this.say(`démarrage de ${s.label}…`, 'busy');
     const r = await this.village.send<PreviewReply>({ type: 'preview:start', ...target });
     if (!r.ok) {
@@ -399,7 +536,7 @@ export class App {
 
   /** Right-click on a lit screen: stop that server, from the map. */
   async onScreenStop(s: ScreenSpot): Promise<void> {
-    const target = s.managerId ? { managerId: s.managerId } : { societyId: s.societyId ?? '' };
+    const target = s.managerId ? { managerId: s.managerId } : { projectId: s.projectId ?? '' };
     const r = await this.village.send({ type: 'preview:stop', ...target });
     if (!r.ok) {
       this.say(r.error ?? 'arrêt impossible', 'err');
@@ -430,6 +567,13 @@ export class App {
         return;
       const r = await this.village.send({ type: 'manager:wake', managerId: m.id });
       if (!r.ok) alert(r.error ?? 'réveil impossible');
+      return;
+    }
+
+    // Worktrees are still being placed: there is no session to open yet.
+    if (m.state === 'preparing') {
+      this.say('workspace en préparation — le terminal s’ouvre dès que la session démarre', 'busy');
+      setTimeout(() => this.say('', ''), 3000);
       return;
     }
 

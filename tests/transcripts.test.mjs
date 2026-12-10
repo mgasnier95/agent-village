@@ -322,3 +322,23 @@ test('a cached read is effectively free', () => {
 	const ms = performance.now() - t0;
 	assert.ok(ms < 50, `50 cached reads took ${ms.toFixed(1)}ms`);
 });
+
+/*
+ * The end of a turn is what the relay tells a manager about
+ * (rfc-societes-multi-projets §3.3), without waiting out IDLE_MS.
+ */
+test('a turn reads as ended after end_turn, and reopens on the next prompt', () => {
+	const asst = (stop, content = [{ type: 'text', text: 'fini' }]) => ({
+		type: 'assistant',
+		message: { role: 'assistant', stop_reason: stop, content },
+	});
+	const ended = digest([{ type: 'user', message: { content: 'fais-le' } }, asst('end_turn'), { type: 'system', subtype: 'turn_duration' }]);
+	assert.equal(ended.turnEnded, true);
+	assert.equal(ended.lastText, 'fini');
+
+	const toolCall = digest([asst('tool_use', [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }])]);
+	assert.equal(toolCall.turnEnded, false, 'a pending tool call is not the end of a turn');
+
+	const reopened = digest([asst('end_turn'), { type: 'user', message: { content: '[manager] continue' } }]);
+	assert.equal(reopened.turnEnded, false);
+});

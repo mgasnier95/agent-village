@@ -62,7 +62,7 @@ const MIME = {
 	'.map': 'application/json',
 };
 
-export function createServer({ port, onMessage, getWorld, getBacklog }) {
+export function createServer({ port, onMessage, onUpload, getWorld, getBacklog, uploadMax = 25 * 1024 * 1024 }) {
 	/** @type {Set<import('node:http').ServerResponse>} */
 	const clients = new Set();
 
@@ -92,6 +92,19 @@ export function createServer({ port, onMessage, getWorld, getBacklog }) {
 				Promise.resolve(onMessage(body))
 					.then((r) => sendJson(res, 200, r ?? { ok: true }))
 					.catch((e) => sendJson(res, 500, { error: String(e?.message ?? e) }));
+			});
+		}
+		/*
+		 * A file, as raw bytes: a screenshot base64'd into a JSON message would
+		 * blow the message cap and cost a third more. The name rides in the
+		 * query; what reaches the disk is decided by the daemon, not by it.
+		 */
+		if (req.method === 'POST' && p === '/api/upload' && onUpload) {
+			return readRaw(req, uploadMax, (err, buf) => {
+				if (err) return sendJson(res, err.message === 'too large' ? 413 : 400, { ok: false, error: err.message === 'too large' ? 'fichier trop lourd (25 Mo max)' : 'envoi interrompu' });
+				Promise.resolve(onUpload(url.searchParams.get('name') ?? '', buf))
+					.then((r) => sendJson(res, 200, r))
+					.catch((e) => sendJson(res, 500, { ok: false, error: String(e?.message ?? e) }));
 			});
 		}
 		return send(res, 404, 'not found');
@@ -206,6 +219,34 @@ function serveIndex(res) {
 			'Cache-Control': 'no-store',
 		});
 		res.end(buf);
+	});
+}
+
+function readRaw(req, max, cb) {
+	const chunks = [];
+	let size = 0;
+	let failed = false;
+	req.on('data', (d) => {
+		if (failed) return;
+		size += d.length;
+		if (size > max) {
+			failed = true;
+			// Answer first: destroying the socket would leave the page with a
+			// network error instead of the reason.
+			req.pause();
+			cb(new Error('too large'));
+			return;
+		}
+		chunks.push(d);
+	});
+	req.on('end', () => {
+		if (!failed) cb(null, Buffer.concat(chunks));
+	});
+	req.on('error', (e) => {
+		if (!failed) {
+			failed = true;
+			cb(e);
+		}
 	});
 }
 

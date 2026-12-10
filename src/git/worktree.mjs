@@ -48,11 +48,27 @@ export function worktreePathFor(societyId, managerId, root) {
 	return path.join(worktreesRoot(root), String(societyId).slice(0, 8), String(managerId).slice(0, 8));
 }
 
-export async function createWorktree({ repoPath, societyId, managerId, mission, base, root }) {
-	const dest = worktreePathFor(societyId, managerId, root);
+/**
+ * Create a worktree on a new branch.
+ *
+ * `dest` and `branch` are optional overrides for missions: every project of a
+ * mission gets its worktree inside the mission directory, on the SAME branch
+ * name, so "the mission's branch" means one thing across repositories.
+ */
+export async function createWorktree({
+	repoPath,
+	societyId,
+	managerId,
+	mission,
+	base,
+	root,
+	dest: destOverride,
+	branch: branchOverride,
+}) {
+	const dest = destOverride ?? worktreePathFor(societyId, managerId, root);
 	if (fs.existsSync(dest)) return { ok: false, error: `workspace déjà présent : ${dest}` };
 
-	const branch = branchNameFor(mission);
+	const branch = branchOverride ?? branchNameFor(mission);
 	const baseRef = base || 'HEAD';
 	fs.mkdirSync(path.dirname(dest), { recursive: true });
 
@@ -64,6 +80,23 @@ export async function createWorktree({ repoPath, societyId, managerId, mission, 
 		return { ok: false, error: (r.stderr || r.error || 'échec').split('\n').pop().slice(0, 200) };
 	}
 	return { ok: true, worktreePath: dest, branch, base: baseRef };
+}
+
+/**
+ * Move a worktree, keeping git's bookkeeping right.
+ *
+ * This is how a warm spare joins a mission: `git worktree move` is a rename
+ * plus an update of the repository's admin files, so the dependencies that
+ * took 37 seconds to install come along for free.
+ */
+export async function moveWorktree({ repoPath, from, to }) {
+	if (fs.existsSync(to)) return { ok: false, error: `destination déjà présente : ${to}` };
+	fs.mkdirSync(path.dirname(to), { recursive: true });
+	const r = await git(['worktree', 'move', '--', from, to], { cwd: repoPath, timeout: 60_000 });
+	if (!r.ok) {
+		return { ok: false, error: (r.stderr || r.error || 'échec').split('\n').pop().slice(0, 200) };
+	}
+	return { ok: true, worktreePath: to };
 }
 
 /** Uncommitted changes, tracked or not. */
@@ -116,6 +149,48 @@ export async function summarise({ worktreePath, base }) {
 	};
 }
 
+/** Git's empty tree: the "before" of a branch's very first commit. */
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+/**
+ * Which slice of the branch a diff shows, as git refs.
+ *
+ * - `all`: everything since the branch left its base, in-flight work included.
+ * - `committed`: only what is committed on the branch.
+ * - `uncommitted`: only what is not committed yet.
+ * - `commit:<sha>`: that one commit.
+ *
+ * The base side is the MERGE BASE, not the base branch's tip: comparing to
+ * `main` directly would show, reversed, everything main gained since.
+ * `to: null` means the working tree; `untracked` says whether new files count.
+ * Null when the range does not apply here (a commit of another project).
+ */
+export async function resolveRange({ worktreePath, base, range = 'all' }) {
+	if (typeof range === 'string' && range.startsWith('commit:')) {
+		const sha = range.slice(7);
+		if (!/^[0-9a-f]{7,40}$/i.test(sha)) return null;
+		const ok = await git(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`], { cwd: worktreePath });
+		if (!ok.ok || !ok.stdout.trim()) return null;
+		const parent = await git(['rev-parse', '--verify', '--quiet', `${sha}^`], { cwd: worktreePath });
+		return { from: parent.ok && parent.stdout.trim() ? parent.stdout.trim() : EMPTY_TREE, to: sha, untracked: false };
+	}
+	const mb = await git(['merge-base', base, 'HEAD'], { cwd: worktreePath });
+	const from = mb.ok && mb.stdout.trim() ? mb.stdout.trim() : base;
+	if (range === 'committed') return { from, to: 'HEAD', untracked: false };
+	if (range === 'uncommitted') return { from: 'HEAD', to: null, untracked: true };
+	return { from, to: null, untracked: true };
+}
+
+/** The branch's own commits, newest first. */
+export async function branchCommits({ worktreePath, base }) {
+	const r = await git(['log', '--format=%H%x09%h%x09%cI%x09%s', `${base}..HEAD`], { cwd: worktreePath });
+	if (!r.ok) return [];
+	return (r.stdout || '').split('\n').filter(Boolean).map((line) => {
+		const [sha, short, date, ...subject] = line.split('\t');
+		return { sha, short, date, subject: subject.join('\t') };
+	});
+}
+
 /**
  * Every file this manager touched, committed or not, as a flat list.
  *
@@ -124,11 +199,15 @@ export async function summarise({ worktreePath, base }) {
  * only view that makes sense while a mission is running. Untracked files are
  * fetched separately: no diff will ever mention them.
  */
-export async function changedFiles({ worktreePath, base }) {
+export async function changedFiles({ worktreePath, base, range = 'all' }) {
+	const rr = await resolveRange({ worktreePath, base, range });
+	if (!rr) return { ok: true, base, files: [] };
+	const refs = rr.to ? [rr.from, rr.to] : [rr.from];
+	const none = { ok: true, stdout: '' };
 	const [numstat, nameStatus, untracked] = await Promise.all([
-		git(['diff', '--numstat', base], { cwd: worktreePath }),
-		git(['diff', '--name-status', base], { cwd: worktreePath }),
-		git(['ls-files', '--others', '--exclude-standard'], { cwd: worktreePath }),
+		git(['diff', '--numstat', ...refs], { cwd: worktreePath }),
+		git(['diff', '--name-status', ...refs], { cwd: worktreePath }),
+		rr.untracked ? git(['ls-files', '--others', '--exclude-standard'], { cwd: worktreePath }) : none,
 	]);
 	if (!numstat.ok && !untracked.ok) {
 		return { ok: false, error: (numstat.stderr || 'diff impossible').slice(0, 200) };
@@ -175,11 +254,11 @@ const MAX_TREE_FILES = 20_000;
  * not cover. Walking the directory instead would return a hundred thousand
  * dependency files and drown the project in its own toolchain.
  */
-export async function projectTree({ worktreePath, base }) {
+export async function projectTree({ worktreePath, base, range = 'all' }) {
 	const [tracked, untracked, changes] = await Promise.all([
 		git(['ls-files'], { cwd: worktreePath }),
 		git(['ls-files', '--others', '--exclude-standard'], { cwd: worktreePath }),
-		changedFiles({ worktreePath, base }),
+		changedFiles({ worktreePath, base, range }),
 	]);
 	if (!tracked.ok) return { ok: false, error: (tracked.stderr || 'lecture impossible').slice(0, 200) };
 
@@ -227,15 +306,19 @@ const MAX_DIFF_BYTES = 400_000;
  * It is also passed after `--`, so a path that looks like an option cannot
  * become one.
  */
-export async function fileDiff({ worktreePath, base, rel }) {
+export async function fileDiff({ worktreePath, base, rel, full = false, range = 'all' }) {
 	if (typeof rel !== 'string' || !rel || !insideWorktree(worktreePath, rel)) {
 		return { ok: false, error: 'chemin hors du workspace' };
 	}
+	const rr = await resolveRange({ worktreePath, base, range });
+	if (!rr) return { ok: true, path: rel, diff: '' };
 
 	const abs = path.resolve(worktreePath, rel);
 	const tracked = await git(['ls-files', '--error-unmatch', '--', rel], { cwd: worktreePath });
 
 	// Untracked: git has no "before" to diff against, so the whole file is new.
+	// Outside the slice asked for when that slice stops at a commit.
+	if (!tracked.ok && !rr.untracked) return { ok: true, path: rel, diff: '' };
 	if (!tracked.ok) {
 		let content = '';
 		try {
@@ -256,12 +339,100 @@ export async function fileDiff({ worktreePath, base, rel }) {
 		};
 	}
 
-	const r = await git(['diff', '--no-color', base, '--', rel], { cwd: worktreePath });
+	// `full`: the whole file, its changes in place — a context as large as any file.
+	const refs = rr.to ? [rr.from, rr.to] : [rr.from];
+	const args = ['diff', '--no-color', ...(full ? ['-U1000000'] : []), ...refs, '--', rel];
+	const r = await git(args, { cwd: worktreePath });
 	if (!r.ok) return { ok: false, error: (r.stderr || 'diff impossible').slice(0, 200) };
 	if (r.stdout.length > MAX_DIFF_BYTES) {
 		return { ok: true, path: rel, tooLarge: true, size: r.stdout.length, diff: '' };
 	}
-	return { ok: true, path: rel, diff: r.stdout };
+	// An unchanged file has no diff at all: in full mode, show it as context.
+	if (full && !r.stdout.trim() && rr.to) {
+		const shown = await git(['show', `${rr.to}:${rel}`], { cwd: worktreePath });
+		if (shown.ok && shown.stdout.length <= MAX_DIFF_BYTES) {
+			const lines = shown.stdout.replace(/\n$/, '').split('\n');
+			const body = lines.map((l) => ` ${l}`).join('\n');
+			return { ok: true, path: rel, full: true, diff: `@@ -1,${lines.length} +1,${lines.length} @@\n${body}` };
+		}
+	}
+	if (full && !r.stdout.trim() && !rr.to) {
+		const file = readWorkFile({ worktreePath, rel });
+		if (file.ok) {
+			const lines = file.content.replace(/\n$/, '').split('\n');
+			const body = lines.map((l) => ` ${l}`).join('\n');
+			return { ok: true, path: rel, full: true, diff: `@@ -1,${lines.length} +1,${lines.length} @@\n${body}` };
+		}
+	}
+	return { ok: true, path: rel, full, diff: r.stdout };
+}
+
+/** A content hash: what the editor read, so a save never overwrites a newer file. */
+const hashOf = (content) => crypto.createHash('sha1').update(content).digest('hex');
+
+/**
+ * Is `rel` a file the user may edit in this worktree?
+ *
+ * Inside it lexically AND once symlinks are resolved — a link in the checkout
+ * could otherwise point anywhere on the disk — and never inside `.git`.
+ */
+function editablePath(worktreePath, rel) {
+	if (typeof rel !== 'string' || !rel || !insideWorktree(worktreePath, rel)) return null;
+	if (rel.split(/[\\/]/).includes('.git')) return null;
+	const abs = path.resolve(worktreePath, rel);
+	try {
+		const root = fs.realpathSync(worktreePath);
+		const dir = fs.realpathSync(path.dirname(abs));
+		if (dir !== root && !dir.startsWith(root + path.sep)) return null;
+		if (fs.existsSync(abs) && fs.lstatSync(abs).isSymbolicLink()) {
+			const real = fs.realpathSync(abs);
+			if (!real.startsWith(root + path.sep)) return null;
+		}
+	} catch {
+		return null;
+	}
+	return abs;
+}
+
+/** A worktree file's text, to edit it. Refuses what cannot be edited as text. */
+export function readWorkFile({ worktreePath, rel }) {
+	const abs = editablePath(worktreePath, rel);
+	if (!abs) return { ok: false, error: 'chemin hors du workspace' };
+	let buf;
+	try {
+		const st = fs.statSync(abs);
+		if (!st.isFile()) return { ok: false, error: 'ce n’est pas un fichier' };
+		if (st.size > MAX_DIFF_BYTES) return { ok: false, error: 'fichier trop volumineux pour être modifié ici' };
+		buf = fs.readFileSync(abs);
+	} catch {
+		return { ok: false, error: 'fichier introuvable — il a peut-être été supprimé' };
+	}
+	if (buf.includes(0)) return { ok: false, error: 'fichier binaire : il ne se modifie pas ici' };
+	const content = buf.toString('utf8');
+	return { ok: true, path: rel, content, hash: hashOf(content) };
+}
+
+/**
+ * Save a file the user edited.
+ *
+ * `hash` is what they opened: an agent may have written the same file since,
+ * and its change must not be silently overwritten — the save is refused and
+ * the editor reloads.
+ */
+export function writeWorkFile({ worktreePath, rel, content, hash }) {
+	if (typeof content !== 'string') return { ok: false, error: 'contenu manquant' };
+	if (Buffer.byteLength(content) > MAX_DIFF_BYTES) return { ok: false, error: 'contenu trop volumineux' };
+	const current = readWorkFile({ worktreePath, rel });
+	if (!current.ok) return current;
+	if (current.hash !== hash) {
+		return { ok: false, conflict: true, error: 'le fichier a changé depuis son ouverture (l’agent l’a peut-être modifié) : recharge-le avant d’enregistrer' };
+	}
+	try {
+		fs.writeFileSync(path.resolve(worktreePath, rel), content);
+	} catch (e) {
+		return { ok: false, error: `écriture impossible : ${e?.message ?? e}` };
+	}
+	return { ok: true, path: rel, hash: hashOf(content) };
 }
 
 /**
@@ -392,4 +563,106 @@ export async function listWorktrees(repoPath) {
 	}
 	if (cur.path) out.push(cur);
 	return out;
+}
+
+// ------------------------------------------------------- existing branches
+
+/** A branch name the user typed or picked: git's own rules, nothing invented. */
+export async function isValidBranchName(name, cwd) {
+	const n = String(name ?? '').trim();
+	if (!n || n.startsWith('-')) return false;
+	const r = await git(['check-ref-format', '--branch', n], { cwd });
+	return r.ok;
+}
+
+/**
+ * Every branch of a repository, local and remote, most recent first.
+ *
+ * Remote branches are named without their remote (`origin/feat/x` → `feat/x`)
+ * and merged with the local one of the same name: picking a branch means
+ * picking a name, and git checks out whichever side exists. `inUse` is the
+ * worktree that already has it checked out — git will not open a branch twice.
+ */
+export async function listBranches(repoPath) {
+	const [refs, trees] = await Promise.all([
+		git(
+			['for-each-ref', '--sort=-committerdate', '--format=%(refname)%09%(committerdate:unix)%09%(subject)', 'refs/heads', 'refs/remotes'],
+			{ cwd: repoPath },
+		),
+		git(['worktree', 'list', '--porcelain'], { cwd: repoPath }),
+	]);
+	if (!refs.ok) return { ok: false, error: refs.stderr || refs.error };
+
+	const inUse = new Map();
+	let current = null;
+	for (const line of (trees.ok ? trees.stdout : '').split('\n')) {
+		if (line.startsWith('worktree ')) current = line.slice(9);
+		else if (line.startsWith('branch refs/heads/') && current) inUse.set(line.slice(18), current);
+	}
+
+	const byName = new Map();
+	for (const line of refs.stdout.split('\n').filter(Boolean)) {
+		const [ref, when, ...subject] = line.split('\t');
+		let name;
+		let remote = null;
+		if (ref.startsWith('refs/heads/')) name = ref.slice(11);
+		else {
+			const rest = ref.slice(13); // refs/remotes/
+			const slash = rest.indexOf('/');
+			if (slash < 0) continue;
+			remote = rest.slice(0, slash);
+			name = rest.slice(slash + 1);
+			if (name === 'HEAD') continue;
+		}
+		const b = byName.get(name) ?? { name, local: false, remote: null, date: 0, subject: '', inUse: null };
+		if (remote) b.remote ??= remote;
+		else b.local = true;
+		const t = Number(when) * 1000;
+		if (t > b.date) {
+			b.date = t;
+			b.subject = subject.join('\t');
+		}
+		b.inUse = inUse.get(name) ?? null;
+		byName.set(name, b);
+	}
+	return { ok: true, branches: [...byName.values()].sort((a, b) => b.date - a.date) };
+}
+
+/** Where a branch lives in a repository: locally, on a remote, or not at all. */
+export async function findBranch(repoPath, name) {
+	const local = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${name}`], { cwd: repoPath });
+	if (local.ok) return { local: true, remote: null };
+	const remotes = await git(['for-each-ref', '--format=%(refname)', `refs/remotes/*/${name}`], { cwd: repoPath });
+	const ref = remotes.ok ? remotes.stdout.split('\n').filter(Boolean)[0] : null;
+	if (ref) return { local: false, remote: ref.slice(13, ref.length - name.length - 1) };
+	return null;
+}
+
+/** Download the remote branches, so one pushed by a colleague can be picked. */
+export async function fetchBranches(repoPath) {
+	const r = await git(['fetch', '--all', '--prune', '--quiet'], { cwd: repoPath, timeout: 60_000 });
+	return r.ok ? { ok: true } : { ok: false, error: (r.stderr || r.error || 'échec').split('\n').pop().slice(0, 200) };
+}
+
+/**
+ * Open an EXISTING branch in a new worktree: the local one, or a local branch
+ * tracking the remote one when only the remote has it.
+ */
+export async function checkoutWorktree({ repoPath, dest, branch, remote = null }) {
+	if (fs.existsSync(dest)) return { ok: false, error: `workspace déjà présent : ${dest}` };
+	fs.mkdirSync(path.dirname(dest), { recursive: true });
+	const args = remote
+		? ['worktree', 'add', '--track', '-b', branch, '--', dest, `${remote}/${branch}`]
+		: ['worktree', 'add', '--', dest, branch];
+	const r = await git(args, { cwd: repoPath, timeout: 180_000 });
+	if (!r.ok) return { ok: false, error: (r.stderr || r.error || 'échec').split('\n').pop().slice(0, 200) };
+	return { ok: true, worktreePath: dest, branch };
+}
+
+/** Put an existing worktree (a warm spare) on an existing branch. */
+export async function switchWorktree({ worktreePath, branch, remote = null }) {
+	const args = remote ? ['switch', '--track', '-c', branch, `${remote}/${branch}`] : ['switch', branch];
+	const r = await git(args, { cwd: worktreePath, timeout: 120_000 });
+	if (!r.ok) return { ok: false, error: (r.stderr || r.error || 'échec').split('\n').pop().slice(0, 200) };
+	return { ok: true };
 }

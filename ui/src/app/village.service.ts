@@ -11,6 +11,7 @@ import { Subject } from 'rxjs';
 import type {
   AlertEvent,
   BacklogEvent,
+  EditorInfo,
   OutboundMessage,
   Preview,
   PtyEvent,
@@ -66,7 +67,7 @@ export class VillageService {
    * button that offers VS Code on a machine without it is a button that only
    * fails, so the answer is fetched rather than assumed.
    */
-  readonly tools = signal<{ editor: string | null }>({ editor: null });
+  readonly tools = signal<{ editor: string | null; editors: EditorInfo[] }>({ editor: null, editors: [] });
 
   /** Transient streams: they are events, not state, so they are not signals. */
   readonly pty$ = new Subject<PtyEvent>();
@@ -98,8 +99,8 @@ export class VillageService {
      * happened to it. One list at startup is what makes the map true.
      */
     void this.loadPreviews();
-    void this.send<Reply & { editor?: string | null }>({ type: 'open:tools' }).then((r) => {
-      if (r.ok) this.tools.set({ editor: r.editor ?? null });
+    void this.send<Reply & { editor?: string | null; editors?: EditorInfo[] }>({ type: 'open:tools' }).then((r) => {
+      if (r.ok) this.tools.set({ editor: r.editor ?? null, editors: r.editors ?? [] });
     });
   }
 
@@ -170,6 +171,24 @@ export class VillageService {
 
     // EventSource reconnects on its own; there is nothing to do but say so.
     es.addEventListener('error', () => this.link.set('retrying'));
+  }
+
+  /**
+   * Upload one file for a mission. It is kept by the daemon until the mission
+   * launches, and named only by the id returned here.
+   */
+  async upload(file: File): Promise<{ ok: boolean; id?: string; name?: string; size?: number; error?: string }> {
+    try {
+      const res = await fetch(`/api/upload?name=${encodeURIComponent(file.name || 'fichier')}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: file,
+      });
+      const r = await res.json().catch(() => null);
+      return r ?? { ok: false, error: `envoi refusé (${res.status})` };
+    } catch {
+      return { ok: false, error: 'daemon injoignable' };
+    }
   }
 
   /** Every action goes through here, so the transport lives in one place. */

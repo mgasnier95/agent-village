@@ -80,7 +80,7 @@ export type Sprite = HTMLCanvasElement;
  * and greyer rather than drawing it at low alpha: a translucent character
  * looks like a rendering fault, a dim one looks asleep.
  */
-export function bake(rows: string[], tint?: string, faded = false): Sprite {
+export function bake(rows: string[], tint?: string, faded = false, hair = '#3b2a20'): Sprite {
   const h = rows.length;
   const w = rows[0]?.length ?? 0;
   const c = document.createElement('canvas');
@@ -95,7 +95,13 @@ export function bake(rows: string[], tint?: string, faded = false): Sprite {
       const key = rows[y][x];
       if (key === '.' || key === undefined) continue;
       let colour =
-        key === 'c' ? base : key === 'C' ? lighten(base) : (PALETTE[key] ?? 'transparent');
+        key === 'c'
+          ? base
+          : key === 'C'
+            ? lighten(base)
+            : key === 'H'
+              ? hair
+              : (PALETTE[key] ?? 'transparent');
       if (faded && colour !== 'transparent') colour = dim(colour);
       ctx.fillStyle = colour;
       ctx.fillRect(x, y, 1, 1);
@@ -309,26 +315,6 @@ const DESK = [
   '.k.....................k..',
 ];
 
-/** A small side desk for a subagent. */
-const DESK_S = [
-  '................',
-  '....kkkkkkkk....',
-  '....kllllllk....',
-  '....klWaaWlk....',
-  '....kllllllk....',
-  '.....kkllkk.....',
-  'kkkkkkkkkkkkkkk.',
-  'kBBBBBBBBBBBBBk.',
-  'kBbbbbbbbbbbbBk.',
-  'kkkkkkkkkkkkkkk.',
-  '.k...........k..',
-  '................',
-  '................',
-  '................',
-  '................',
-  '................',
-];
-
 const PLANT = [
   '................',
   '......hhh.......',
@@ -457,8 +443,8 @@ const TREE = [
  */
 const CHAR_A = [
   '.....kkkk.....',
-  '....khhhhk....',
-  '...khhhhhhk...',
+  '....kHHHHk....',
+  '...kHHHHHHk...',
   '...koooooook..',
   '...koxooxook..',
   '...koooooook..',
@@ -479,8 +465,8 @@ const CHAR_A = [
 const CHAR_B = [
   '..............',
   '.....kkkk.....',
-  '....khhhhk....',
-  '...khhhhhhk...',
+  '....kHHHHk....',
+  '...kHHHHHHk...',
   '...koooooook..',
   '...koxooxook..',
   '...koooooook..',
@@ -577,12 +563,13 @@ export interface SpriteSet {
   wallSide: Sprite;
   window: Sprite;
   desk: Sprite;
-  deskSmall: Sprite;
   plant: Sprite;
   board: Sprite;
   sign: Sprite;
   /** Two walk frames per agent colour, baked lazily and cached. */
-  charFor(color: string, faded?: boolean): [Sprite, Sprite];
+  charFor(color: string, faded?: boolean, hair?: string): [Sprite, Sprite];
+  /** Seated at a desk, back to us: two typing frames per colour and hair. */
+  seatedFor(color: string, faded?: boolean, hair?: string): [Sprite, Sprite];
   /** One screen per preview state, same trick: the glass is the tint slot. */
   screenFor(state: string): Sprite;
 }
@@ -604,8 +591,75 @@ export const SCREEN_TINT: Record<string, string> = {
   stopped: '#2a2f3a',
 };
 
+/** Hair colours, picked per agent from its id so each keeps its own. */
+export const HAIR = ['#3b2a20', '#6b4423', '#c99a4b', '#1d1d24', '#9b4a2c', '#d9d0c1', '#5a3a5e'];
+
+/** Width and height of a seated character, in world pixels. */
+export const SEATED_W = 24;
+export const SEATED_H = 28;
+
+/**
+ * Someone at their desk, seen from behind: hair, shoulders in the agent's
+ * colour, arms reaching up to the keyboard, and the back of an office chair.
+ *
+ * Painted in code rather than as character rows: the chair, the arms and the
+ * typing frame are all offsets of one another, and rows would repeat them.
+ */
+function bakeSeated(color: string, hair: string, faded: boolean, frame: 0 | 1): Sprite {
+  const c = document.createElement('canvas');
+  c.width = SEATED_W;
+  c.height = SEATED_H;
+  const ctx = c.getContext('2d');
+  if (!ctx) return c;
+  const tone = (hex: string) => (faded ? dim(hex) : hex);
+  const fill = (x: number, y: number, w: number, h: number, colour: string) => {
+    ctx.fillStyle = colour.startsWith('#') ? tone(colour) : colour;
+    ctx.fillRect(x, y, w, h);
+  };
+  const shirt = color;
+  // A lit edge, dimmed like the rest when the agent rests.
+  const lit = faded ? dim(color) : lighten(color, 0.3);
+  const hairLit = faded ? dim(hair) : lighten(hair, 0.25);
+  const ink = '#1a1f2a';
+  const skin = '#e8bd92';
+  const up = frame === 1 ? 1 : 0;
+
+  // Arms, reaching forward to the keyboard: one is lifted on the second frame.
+  fill(2, 6 - up, 4, 9, ink);
+  fill(3, 7 - up, 2, 7, shirt);
+  fill(3, 5 - up, 2, 2, skin);
+  fill(18, 6, 4, 9, ink);
+  fill(19, 7, 2, 7, shirt);
+  fill(19, 5, 2, 2, skin);
+
+  // Shoulders and back.
+  fill(4, 9, 16, 9, ink);
+  fill(5, 10, 14, 8, shirt);
+  fill(5, 10, 14, 2, lit);
+  fill(11, 12, 1, 6, 'rgba(0,0,0,0.25)');
+
+  // Head, from behind: all hair, a hint of ear on each side, the neck.
+  fill(9, 9, 6, 2, skin);
+  fill(7, 0, 10, 11, ink);
+  fill(8, 1, 8, 9, hair);
+  fill(9, 1, 5, 2, hairLit);
+  fill(6, 5, 1, 3, skin);
+  fill(17, 5, 1, 3, skin);
+
+  // The chair's back covers the lower back; its base and wheels below.
+  fill(5, 15, 14, 10, ink);
+  fill(6, 16, 12, 8, '#3b4253');
+  fill(6, 16, 12, 1, '#56607a');
+  fill(11, 25, 2, 2, ink);
+  fill(6, 26, 12, 2, ink);
+  fill(6, 27, 2, 1, '#56607a');
+  fill(16, 27, 2, 1, '#56607a');
+  return c;
+}
+
 export function buildSprites(): SpriteSet {
   const cache = new Map<string, [Sprite, Sprite]>();
+  const seated = new Map<string, [Sprite, Sprite]>();
   const screens = new Map<string, Sprite>();
   return {
     grass: [bake(GRASS_A), bake(GRASS_B)],
@@ -620,16 +674,24 @@ export function buildSprites(): SpriteSet {
     wallSide: bake(WALL_SIDE),
     window: bake(WINDOW),
     desk: bake(DESK),
-    deskSmall: bake(DESK_S),
     plant: bake(PLANT),
     board: bake(BOARD),
     sign: bake(SIGN),
-    charFor(color, faded = false) {
-      const key = `${color}${faded ? ':dim' : ''}`;
+    charFor(color, faded = false, hair = HAIR[0]) {
+      const key = `${color}${faded ? ':dim' : ''}:${hair}`;
       let pair = cache.get(key);
       if (!pair) {
-        pair = [bake(CHAR_A, color, faded), bake(CHAR_B, color, faded)];
+        pair = [bake(CHAR_A, color, faded, hair), bake(CHAR_B, color, faded, hair)];
         cache.set(key, pair);
+      }
+      return pair;
+    },
+    seatedFor(color, faded = false, hair = HAIR[0]) {
+      const key = `${color}${faded ? ':dim' : ''}:${hair}`;
+      let pair = seated.get(key);
+      if (!pair) {
+        pair = [bakeSeated(color, hair, faded, 0), bakeSeated(color, hair, faded, 1)];
+        seated.set(key, pair);
       }
       return pair;
     },

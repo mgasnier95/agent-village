@@ -60,24 +60,39 @@ export function sanitizedEnv(base = process.env) {
 }
 
 /**
+ * The mode every agent starts in: auto. Claude works on its own and a
+ * classifier stops only the risky actions, which then show up as a permission
+ * prompt — so the village still surfaces them as blockers. Never
+ * --dangerously-skip-permissions: that would remove those prompts too.
+ */
+export const PERMISSION_MODE = 'auto';
+
+/**
  * 3. Impose the session id instead of discovering it.
  *
  * `--session-id` lets the daemon choose the uuid before launch, so the
  * transcript is findable by filename. Guessing it — "the newest .jsonl after
  * the spawn" — races the moment two managers start at once.
  */
-export function buildArgs({ sessionId, mission, label }) {
+export function buildArgs({ sessionId, mission, label, extra = [] }) {
 	return [
 		'--session-id',
 		sessionId,
 		'--name',
 		String(label ?? 'mission').slice(0, 60),
-		// Normal permission mode. NEVER --dangerously-skip-permissions: it would
-		// remove the permission prompts, and with them half the blockers the
-		// village exists to surface.
+		/*
+		 * Role options (rfc-societes-multi-projets §3): system prompt, MCP
+		 * config, allowed tools. They go BEFORE `--permission-mode` on purpose:
+		 * `--mcp-config` and `--allowedTools` are variadic, and a variadic
+		 * option followed by the positional prompt would swallow the mission as
+		 * one more value. A single-value option in between closes the list.
+		 */
+		...extra,
 		'--permission-mode',
-		'manual',
-		String(mission ?? ''),
+		PERMISSION_MODE,
+		// A dev hired with no task yet starts on an empty prompt: it waits for
+		// whoever talks to it first, the user or its manager.
+		...(String(mission ?? '').trim() ? [String(mission)] : []),
 	];
 }
 

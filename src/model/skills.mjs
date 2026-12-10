@@ -239,9 +239,31 @@ export function discoverIn(repoPath) {
 	return listDir(path.join(repoPath, '.claude', 'skills'));
 }
 
+/**
+ * The user's own Claude Code skills, the ones every session sees.
+ *
+ * Resolved per call like `skillsDir()`, so tests can point HOME elsewhere.
+ */
+export function userSkillsDir() {
+	return path.join(os.homedir(), '.claude', 'skills');
+}
+
+/** Skills the user already has in `~/.claude/skills`. */
+export function discoverUser() {
+	return listDir(userSkillsDir());
+}
+
 /** Copy a repository's own skills into the library, bundles included. */
 export function importFrom(repoPath, names) {
-	const dir = path.join(repoPath, '.claude', 'skills');
+	return importFromDir(path.join(repoPath, '.claude', 'skills'), names);
+}
+
+/** Copy the user's own skills into the library, bundles included. */
+export function importFromUser(names) {
+	return importFromDir(userSkillsDir(), names);
+}
+
+function importFromDir(dir, names) {
 	const imported = [];
 	for (const name of names ?? []) {
 		if (!validName(name)) continue;
@@ -249,7 +271,9 @@ export function importFrom(repoPath, names) {
 		if (!fs.existsSync(path.join(src, ENTRY))) continue;
 		try {
 			fs.mkdirSync(skillsDir(), { recursive: true });
-			fs.cpSync(src, path.join(skillsDir(), name), { recursive: true });
+			// Dereferenced: the library keeps its own copy, never a link back
+			// into a repository that may move or change under it.
+			fs.cpSync(src, path.join(skillsDir(), name), { recursive: true, dereference: true });
 			imported.push(name);
 		} catch {
 			/* skip what cannot be read */
@@ -258,12 +282,22 @@ export function importFrom(repoPath, names) {
 	return { ok: true, imported };
 }
 
+function isDir(p) {
+	try {
+		return fs.statSync(p).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
 /** The shared shape of "list the skills in this directory", without bodies. */
 function listDir(dir) {
 	try {
 		return fs
 			.readdirSync(dir, { withFileTypes: true })
-			.filter((e) => e.isDirectory())
+			// Followed, not just tested: a user often links their skills in from a
+			// repository, and a symlink is not `isDirectory()` on its own.
+			.filter((e) => e.isDirectory() || (e.isSymbolicLink() && isDir(path.join(dir, e.name))))
 			.map((e) => {
 				try {
 					const s = readOne(path.join(dir, e.name));

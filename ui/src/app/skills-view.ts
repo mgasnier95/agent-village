@@ -11,20 +11,22 @@
  * scripts must not look like a single text file you can rewrite freely.
  */
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
-import type { Reply, SkillTemplate, SkillListReply, Society } from './protocol';
+import type { Reply, SkillTemplate, SkillListReply, Project } from './protocol';
 import { VillageService } from './village.service';
+import { IconComponent } from './icon';
 
 const EMPTY: SkillTemplate = { name: '', description: '', allowedTools: '', body: '' };
 
 @Component({
   selector: 'app-skills-view',
   changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [IconComponent],
   host: { class: 'agents-view' },
   template: `
     <aside class="ag-list">
       <header>
         <h2>Skills</h2>
-        <button class="ag-new" type="button" (click)="startNew()">+ nouveau</button>
+        <button class="ag-new" type="button" (click)="startNew()"><app-icon name="plus" [size]="13" /> Nouveau</button>
       </header>
 
       @if (!skills().length) {
@@ -47,12 +49,16 @@ const EMPTY: SkillTemplate = { name: '', description: '', allowedTools: '', body
 
       <!-- Projects that use skills have usually written good ones already. -->
       <section class="ag-import">
-        <h3>Importer depuis une société</h3>
-        @if (!societies().length) {
-          <p class="ag-note">Ajoute d’abord une société.</p>
+        <h3>Importer mes skills Claude</h3>
+        <button type="button" class="ag-imp-soc" title="~/.claude/skills" (click)="discoverUser()"><app-icon name="skills" [size]="13" />
+          Mes skills (~/.claude/skills)
+        </button>
+        <h3>Importer depuis un projet</h3>
+        @if (!projects().length) {
+          <p class="ag-note">Ajoute d’abord un projet.</p>
         }
-        @for (s of societies(); track s.id) {
-          <button type="button" class="ag-imp-soc" (click)="discover(s)">{{ s.name }}</button>
+        @for (p of projects(); track p.id) {
+          <button type="button" class="ag-imp-soc" [title]="p.repoPath" (click)="discover(p)"><app-icon name="folder" [size]="13" />{{ p.name }}</button>
         }
         @if (discovered().length) {
           <p class="ag-note">{{ discoveredFrom() }} — {{ discovered().length }} trouvé(s) :</p>
@@ -71,7 +77,13 @@ const EMPTY: SkillTemplate = { name: '', description: '', allowedTools: '', body
 
     <section class="ag-editor">
       @if (!editing()) {
-        <p class="ag-note">Choisis un skill à gauche, ou crées-en un.</p>
+        <div class="ag-empty">
+          <span class="ag-empty-icon"><app-icon name="skills" [size]="28" /></span>
+          <h3>Skills</h3>
+          <p>Un skill est une procédure réutilisable que Claude charge quand la tâche s’y prête. C’est un dossier <code>.claude/skills/&lt;nom&gt;/SKILL.md</code>.</p>
+          <p class="ag-empty-hint">Choisis un skill dans la liste, crées-en un, ou importe ceux d’un projet.</p>
+          <button type="button" class="ag-empty-go" (click)="startNew()"><app-icon name="plus" [size]="14" /> Créer un skill</button>
+        </div>
       } @else {
         <form (submit)="save($event)">
           <div class="ag-row">
@@ -150,9 +162,12 @@ export class SkillsViewComponent implements OnInit {
   readonly discovered = signal<SkillTemplate[]>([]);
   readonly discoveredFrom = signal('');
   readonly picked = signal<Set<string>>(new Set());
-  private discoveredSociety = '';
+  private discoveredProject = '';
 
-  readonly societies = computed<Society[]>(() => this.village.world().societies);
+  /** Every project of every society: templates are read from a repository. */
+  readonly projects = computed<Project[]>(() =>
+    this.village.world().societies.flatMap((s) => s.projects ?? []),
+  );
   readonly bundled = computed(() => this.editing()?.files ?? []);
 
   ngOnInit(): void {
@@ -222,13 +237,24 @@ export class SkillsViewComponent implements OnInit {
     await this.reload();
   }
 
-  async discover(society: Society): Promise<void> {
-    this.discoveredSociety = society.id;
-    this.discoveredFrom.set(society.name);
+  /** The user's own skills, the ones every Claude Code session already has. */
+  async discoverUser(): Promise<void> {
+    this.discoveredProject = '';
+    this.discoveredFrom.set('Mes skills');
+    this.picked.set(new Set());
+    const r = await this.village.send<SkillListReply>({ type: 'skill:discover', source: 'user' });
+    this.discovered.set(r.ok ? (r.skills ?? []) : []);
+    if (!r.ok) this.say(r.error ?? 'échec', 'err');
+    else if (!r.skills?.length) this.say('aucun skill dans ~/.claude/skills', '');
+  }
+
+  async discover(project: Project): Promise<void> {
+    this.discoveredProject = project.id;
+    this.discoveredFrom.set(project.name);
     this.picked.set(new Set());
     const r = await this.village.send<SkillListReply>({
       type: 'skill:discover',
-      societyId: society.id,
+      projectId: project.id,
     });
     this.discovered.set(r.ok ? (r.skills ?? []) : []);
     if (r.ok && !r.skills?.length) this.say('ce dépôt ne définit aucun skill', '');
@@ -242,11 +268,12 @@ export class SkillsViewComponent implements OnInit {
   }
 
   async doImport(): Promise<void> {
-    const r = await this.village.send<Reply & { imported?: string[] }>({
-      type: 'skill:import',
-      societyId: this.discoveredSociety,
-      names: [...this.picked()],
-    });
+    const names = [...this.picked()];
+    const r = await this.village.send<Reply & { imported?: string[] }>(
+      this.discoveredProject
+        ? { type: 'skill:import', projectId: this.discoveredProject, names }
+        : { type: 'skill:import', source: 'user', names },
+    );
     if (!r.ok) {
       this.say(r.error ?? 'échec', 'err');
       return;

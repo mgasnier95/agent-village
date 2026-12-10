@@ -105,14 +105,14 @@ describe('le bouton d’aperçu', () => {
    * would show a society's server under a manager's button.
    */
   it('distingue la clé d’une société de celle d’un manager', () => {
-    fixture.componentRef.setInput('societyId', 's1');
+    fixture.componentRef.setInput('projectId', 's1');
     fixture.detectChanges();
 
     previews.set({ m1: preview(), 's1': preview({ id: 's1', port: 4200 }) });
     fixture.detectChanges();
     expect(button('.pv-open')).toBeNull();
 
-    previews.update((all) => ({ ...all, 'soc:s1': preview({ id: 'soc:s1', port: 4200, url: 'http://127.0.0.1:4200/' }) }));
+    previews.update((all) => ({ ...all, 'proj:s1': preview({ id: 'proj:s1', port: 4200, url: 'http://127.0.0.1:4200/' }) }));
     fixture.detectChanges();
     expect(button('.pv-open')?.textContent).toContain(':4200');
   });

@@ -162,6 +162,14 @@ export function digest(entries) {
 	let lastTimestamp = null;
 	let lastText = null;
 	let turns = 0;
+	/*
+	 * Has the last turn ended? An assistant message carrying
+	 * `stop_reason: end_turn` says so, and Claude Code follows it with a
+	 * `system/turn_duration` entry; anything from the user side (a new prompt,
+	 * a tool result) reopens it. This is what lets the daemon tell a manager
+	 * "your dev has finished" without waiting out the 45 s idle threshold.
+	 */
+	let turnEnded = false;
 
 	for (const e of entries) {
 		if (e.type === 'ai-title' && e.aiTitle) title = e.aiTitle;
@@ -170,6 +178,11 @@ export function digest(entries) {
 		if (typeof e.gitBranch === 'string') gitBranch = e.gitBranch;
 		if (typeof e.timestamp === 'string') lastTimestamp = e.timestamp;
 		if (e.type === 'assistant') turns++;
+		if (e.type === 'system' && e.subtype === 'turn_duration') turnEnded = true;
+		if (e.type === 'user') turnEnded = false;
+		if (e.type === 'assistant' && e.message && typeof e.message === 'object') {
+			turnEnded = e.message.stop_reason === 'end_turn';
+		}
 
 		const m = e.message;
 		if (!m || typeof m !== 'object') continue;
@@ -207,6 +220,7 @@ export function digest(entries) {
 		lastTimestamp,
 		lastText,
 		turns,
+		turnEnded: turnEnded && pending.length === 0,
 		toolCounts,
 		pending,
 		toolUseCount: uses.size,

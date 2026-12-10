@@ -240,6 +240,42 @@ test('a repository’s own skills can be found and adopted, bundle included', as
 	);
 });
 
+test('the user’s own ~/.claude/skills can be found and adopted, bundle included', async () => {
+	const { home, mod } = await fresh('user');
+	const mine = path.join(home, '.claude', 'skills');
+	writeSkill(mine, 'pr-writer', { description: 'Écrit la PR', files: { 'references/t.md': 'x' } });
+
+	assert.deepEqual(
+		mod.discoverUser().map((s) => s.name),
+		['pr-writer'],
+	);
+	const r = mod.importFromUser(['pr-writer', '../evil']);
+	assert.deepEqual(r.imported, ['pr-writer']);
+	assert.equal(fs.readFileSync(path.join(mod.skillsDir(), 'pr-writer', 'references', 't.md'), 'utf8'), 'x');
+});
+
+test('a user skill that is a symlink is found and imported as a real copy', async (t) => {
+	const { home, mod } = await fresh('userlink');
+	const elsewhere = scratch();
+	writeSkill(elsewhere, 'linked', { files: { 'scripts/a.sh': 'echo a' } });
+	const mine = path.join(home, '.claude', 'skills');
+	fs.mkdirSync(mine, { recursive: true });
+	try {
+		fs.symlinkSync(path.join(elsewhere, 'linked'), path.join(mine, 'linked'), 'junction');
+	} catch {
+		t.skip('symlinks unavailable here');
+		return;
+	}
+	assert.deepEqual(
+		mod.discoverUser().map((s) => s.name),
+		['linked'],
+	);
+	assert.deepEqual(mod.importFromUser(['linked']).imported, ['linked']);
+	const copied = path.join(mod.skillsDir(), 'linked');
+	assert.equal(fs.lstatSync(copied).isSymbolicLink(), false);
+	assert.equal(fs.readFileSync(path.join(copied, 'scripts', 'a.sh'), 'utf8'), 'echo a');
+});
+
 test('discovering in a repository without skills returns nothing, never throws', async () => {
 	const { mod } = await fresh('empty');
 	assert.deepEqual(mod.discoverIn(scratch()), []);

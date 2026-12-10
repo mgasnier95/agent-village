@@ -62,8 +62,13 @@ export const SILENCE_MS = 1_500;
 export const RING_BYTES = 256 * 1024;
 const SCREEN_TAIL = 2_000;
 
-/** Captured verbatim at L0. Note the U+2019 apostrophe — `'` never matches. */
-export const TRUST_PATTERNS = [/❯1\.Yes,Itrustthisfolder/, /Entertoconfirm·Esctocancel/];
+/**
+ * The folder-trust prompt, in both its variants: numbered with the cursor on
+ * "Yes" (a git repository), or unnumbered with the cursor on "No, exit" (a
+ * plain folder, such as a mission root). Keyed on the trust wording itself,
+ * never on the generic "Enter to confirm" footer other dialogs share.
+ */
+export const TRUST_PATTERNS = [/Yes,Itrustthisfolder/];
 export const PERMISSION_PATTERNS = [
 	/Thiscommandrequiresapproval/,
 	/Doyouwanttoproceed\?/,
@@ -78,6 +83,26 @@ export const stripAnsi = (s) =>
 		.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
 
 export const squash = (s) => stripAnsi(s).replace(/\s+/g, '');
+
+/**
+ * Where the cursor of the trust prompt sits: 'yes', 'no' or null.
+ *
+ * The TUI redraws only the lines that change, so after an arrow key the
+ * buffer holds the old frame followed by the new lines: the LAST cursor mark
+ * is the current one.
+ */
+export function trustCursor(screen) {
+	const flat = squash(String(screen).slice(-SCREEN_TAIL));
+	const at = flat.lastIndexOf('❯');
+	if (at < 0) return null;
+	const after = flat.slice(at + 1).replace(/^\d+\./, '');
+	if (after.startsWith('Yes,Itrust')) return 'yes';
+	if (after.startsWith('No,exit')) return 'no';
+	return null;
+}
+
+/** How many arrow keys the daemon may send before giving up on the prompt. */
+const TRUST_NUDGES = 3;
 
 /** Classify a stable screen. Null when it is not waiting for anything. */
 export function classifyScreen(screen) {
@@ -116,7 +141,7 @@ export function createPtyPool({ onData, onBlock, onUnblock, onExit, log = () => 
 		s.settledAt = s.lastData;
 
 		const kind = classifyScreen(ring(s));
-		if (kind === 'trust' && s.autoTrust) {
+		if (kind === 'trust' && s.autoTrust && !s.trusted) {
 			// The daemon created this workspace, from a repository the user added
 			// and for a mission the user wrote. Trusting it asserts nothing the
 			// user has not already asserted, so clearing it silently is honest.
@@ -124,8 +149,21 @@ export function createPtyPool({ onData, onBlock, onUnblock, onExit, log = () => 
 			// A PERMISSION prompt is the opposite: a fresh decision about an
 			// action nobody has approved. It is never auto-answered — doing so
 			// would delete half the reason this product exists.
-			log(`[${s.id}] confiance du dossier levée automatiquement`);
-			s.p.write('\r');
+			//
+			// Outside a git repository the prompt opens on "No, exit": a bare
+			// Enter would quit the session. Move to "Yes" first, then confirm.
+			const cursor = trustCursor(ring(s));
+			if (cursor === 'yes') {
+				log(`[${s.id}] confiance du dossier levée automatiquement`);
+				s.trusted = true;
+				s.p.write('\r');
+			} else if (cursor === 'no' && (s.trustNudges ?? 0) < TRUST_NUDGES) {
+				s.trustNudges = (s.trustNudges ?? 0) + 1;
+				s.p.write('\x1b[B');
+			} else {
+				log(`[${s.id}] invite de confiance non reconnue : laissée à l'utilisateur`);
+				s.trusted = true;
+			}
 			s.lastData = Date.now();
 			s.settledAt = 0;
 			return;

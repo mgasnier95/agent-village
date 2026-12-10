@@ -11,7 +11,7 @@
  * could make the daemon open anything.
  */
 import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
-import type { Reply } from './protocol';
+import type { OpenMode, Reply } from './protocol';
 import { VillageService } from './village.service';
 
 @Component({
@@ -19,12 +19,12 @@ import { VillageService } from './village.service';
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'of' },
   template: `
-    <button class="of-btn" type="button" [title]="hint('l’explorateur')" (click)="open('files')">
+    <button class="of-btn" type="button" [title]="hint('le Finder')" (click)="open('files')">
       dossier
     </button>
-    @if (editor()) {
-      <button class="of-btn" type="button" [title]="hint('VS Code')" (click)="open('editor')">
-        éditeur
+    @for (e of editors(); track e.id) {
+      <button class="of-btn" type="button" [attr.data-ide]="e.id" [title]="hint(e.name)" (click)="open(e.id)">
+        {{ e.name }}
       </button>
     }
     @if (msg()) { <span class="of-msg" [class.err]="err()">{{ msg() }}</span> }
@@ -32,13 +32,16 @@ import { VillageService } from './village.service';
 })
 export class OpenFolderComponent {
   readonly managerId = input<string | null>(null);
-  readonly societyId = input<string | null>(null);
+  readonly projectId = input<string | null>(null);
+  /** A whole mission: every project of it, on its branch. */
+  readonly missionId = input<string | null>(null);
   /** Shown in the tooltip. The daemon resolves the real one; this only tells. */
   readonly path = input<string | null>(null);
 
   private readonly village = inject(VillageService);
 
-  readonly editor = computed(() => this.village.tools().editor);
+  /** VS Code, Rider: whichever the daemon found on this machine. */
+  readonly editors = computed(() => this.village.tools().editors);
   readonly msg = signal('');
   readonly err = signal(false);
 
@@ -47,10 +50,12 @@ export class OpenFolderComponent {
     return p ? `ouvrir ${p} dans ${where}` : `ouvrir le dossier dans ${where}`;
   }
 
-  async open(mode: 'files' | 'editor'): Promise<void> {
+  async open(mode: OpenMode): Promise<void> {
     const target = this.managerId()
       ? { managerId: this.managerId()! }
-      : { societyId: this.societyId() ?? '' };
+      : this.missionId()
+        ? { missionId: this.missionId()! }
+        : { projectId: this.projectId() ?? '' };
 
     const r = await this.village.send<Reply>({ type: 'open:path', ...target, mode });
     if (!r.ok) {

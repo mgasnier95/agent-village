@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-import { findEditor, openFolder } from '../src/model/open.mjs';
+import { findEditor, findEditors, openFolder } from '../src/model/open.mjs';
 
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), 'av-open-'));
 
@@ -58,5 +58,18 @@ test('the editor lookup is stable, whatever this machine has', () => {
 	// Cached after the first call, so two answers can never disagree.
 	assert.equal(findEditor(), findEditor());
 	const found = findEditor();
-	assert.ok(found === null || found === 'code');
+	assert.ok(found === null || found === 'vscode' || found === 'rider');
+});
+
+test('the editors found are VS Code and Rider only, each once', () => {
+	const ids = findEditors().map((e) => e.id);
+	assert.deepEqual(findEditors(), findEditors());
+	assert.ok(ids.every((id) => id === 'vscode' || id === 'rider'));
+	assert.equal(new Set(ids).size, ids.length);
+});
+
+test('an editor that is not installed is refused before launching anything', () => {
+	// A missing folder is refused first: nothing can open, whatever is installed.
+	const r = openFolder(path.join(scratch(), 'parti'), { mode: 'rider' });
+	assert.equal(r.ok, false);
 });

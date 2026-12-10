@@ -17,6 +17,11 @@ import { VillageService } from './village.service';
 function manager(): Manager {
   return {
     id: 'm1',
+    role: 'manager',
+    missionId: 'mi1',
+    projectId: null,
+    projectName: null,
+    folder: null,
     sessionId: 'sess-1',
     title: 'mission',
     mission: 'mission',
@@ -160,6 +165,7 @@ describe('l’explorateur de diff', () => {
       type: 'manager:fileDiff',
       managerId: 'm1',
       path: 'src/app/tab1.page.html',
+      full: false,
     });
     const text = fixture.nativeElement.querySelector('.dm-lines')?.textContent ?? '';
     expect(text).toContain('decoding="async"');

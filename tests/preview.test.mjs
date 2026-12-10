@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 
 import {
 	createPreviews,
@@ -23,6 +24,8 @@ import {
 	portTaken,
 	runArgs,
 	wantsPortFlag,
+	launchPlan,
+	copyLocalConfig,
 } from '../src/model/preview.mjs';
 
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), 'av-pv-'));
@@ -487,4 +490,84 @@ test('two targets never share a port', async (t) => {
 	assert.equal(a.ok, true);
 	assert.equal(b.ok, true);
 	assert.notEqual(a.preview.port, b.preview.port);
+});
+
+// ------------------------------------------------ expo, .NET, config locale
+
+test('expo start reçoit --port : il ignore PORT et bloque sur une question', () => {
+	assert.equal(wantsPortFlag('expo start'), true);
+	assert.deepEqual(runArgs({ manager: 'npm', script: 'start', line: 'expo start', port: 8090 }), [
+		'run', 'start', '--', '--port', '8090',
+	]);
+});
+
+test('une Azure Function se lance avec func start sur le port donné', () => {
+	const dir = scratch();
+	fs.mkdirSync(path.join(dir, 'Api'));
+	fs.writeFileSync(path.join(dir, 'Api', 'Api.csproj'), '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><AzureFunctionsVersion>v4</AzureFunctionsVersion></PropertyGroup></Project>');
+	fs.writeFileSync(path.join(dir, 'Api', 'host.json'), '{}');
+	fs.mkdirSync(path.join(dir, 'ApiTests'));
+	fs.writeFileSync(path.join(dir, 'ApiTests', 'ApiTests.csproj'), '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>');
+	const plan = launchPlan(dir, 7071);
+	assert.equal(plan.ok, true);
+	assert.equal(plan.bin, 'func');
+	assert.deepEqual(plan.args, ['start', '--port', '7071']);
+	assert.equal(plan.cwd, path.join(dir, 'Api'));
+});
+
+test('un projet ASP.NET se lance avec dotnet run --urls', () => {
+	const dir = scratch();
+	fs.writeFileSync(path.join(dir, 'Web.csproj'), '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>');
+	const plan = launchPlan(dir, 5055);
+	assert.equal(plan.bin, 'dotnet');
+	assert.ok(plan.args.includes('--urls'));
+	assert.ok(plan.args.includes('http://localhost:5055'));
+});
+
+test('la config locale ignorée par git est recopiée dans un worktree, sans écraser', () => {
+	const repo = scratch();
+	execFileSync('git', ['init', '-q'], { cwd: repo });
+	fs.writeFileSync(path.join(repo, '.gitignore'), 'local.settings.json\n.env.local\nnode_modules/\n');
+	fs.mkdirSync(path.join(repo, 'Api'));
+	fs.writeFileSync(path.join(repo, 'Api', 'local.settings.json'), '{"secret":1}');
+	fs.writeFileSync(path.join(repo, '.env.local'), 'A=1');
+	fs.mkdirSync(path.join(repo, 'node_modules', 'x'), { recursive: true });
+	fs.writeFileSync(path.join(repo, 'node_modules', 'x', '.env.local'), 'NO');
+	const wt = scratch();
+	fs.mkdirSync(path.join(wt, 'Api'));
+	fs.writeFileSync(path.join(wt, '.env.local'), 'MINE');
+	const copied = copyLocalConfig(repo, wt);
+	assert.deepEqual(copied, ['Api/local.settings.json']);
+	assert.equal(fs.readFileSync(path.join(wt, '.env.local'), 'utf8'), 'MINE');
+	assert.equal(copyLocalConfig(repo, repo).length, 0);
+});
+
+test('syncLocalConfig copies the main checkout’s .env.local into each mission worktree, never overwriting', async () => {
+	const { syncLocalConfig } = await import('../src/model/missions.mjs');
+	const { execFileSync } = await import('node:child_process');
+	const base = fs.mkdtempSync(path.join(os.tmpdir(), 'av-sync-'));
+	const repo = path.join(base, 'repo');
+	const wt = path.join(base, 'wt');
+	fs.mkdirSync(repo);
+	fs.mkdirSync(wt);
+	execFileSync('git', ['init', '-q'], { cwd: repo });
+	fs.writeFileSync(path.join(repo, '.gitignore'), '.env.local\n');
+	fs.writeFileSync(path.join(repo, '.env.local'), 'BUNDLE_IDENTIFIER=main\n');
+	fs.writeFileSync(path.join(wt, '.gitignore'), '.env.local\n');
+
+	const db = {
+		missionProjects: () => [{ projectId: 'p', folder: 'app', worktreePath: wt }],
+		project: () => ({ id: 'p', name: 'app', repoPath: repo }),
+		projectProcedures: () => [],
+		membersOf: () => [],
+	};
+	const mission = { id: 'mi' };
+	assert.equal(syncLocalConfig(db, mission).length, 1);
+	assert.equal(fs.readFileSync(path.join(wt, '.env.local'), 'utf8'), 'BUNDLE_IDENTIFIER=main\n');
+
+	// A change made in the worktree is kept.
+	fs.writeFileSync(path.join(wt, '.env.local'), 'BUNDLE_IDENTIFIER=mine\n');
+	assert.equal(syncLocalConfig(db, mission).length, 0);
+	assert.equal(fs.readFileSync(path.join(wt, '.env.local'), 'utf8'), 'BUNDLE_IDENTIFIER=mine\n');
+	assert.deepEqual(syncLocalConfig(db, null), []);
 });

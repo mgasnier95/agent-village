@@ -49,6 +49,12 @@ export function resolveShortRoot({ force } = {}) {
 export const reposRoot = (root = resolveShortRoot()) => path.join(root, 'repos');
 export const worktreesRoot = (root = resolveShortRoot()) => path.join(root, 'w');
 export const gcRoot = (root = resolveShortRoot()) => path.join(root, 'gc');
+/**
+ * Mission directories: `<root>/m/<mission8>/<project>`. Same short root as the
+ * worktrees, for the same MAX_PATH reason — and on the same filesystem, so a
+ * warm spare is moved into a mission by a rename, not a copy.
+ */
+export const missionsRoot = (root = resolveShortRoot()) => path.join(root, 'm');
 
 /** True when Windows has long paths enabled, which removes the whole problem. */
 export function longPathsEnabled() {

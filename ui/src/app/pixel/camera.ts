@@ -51,17 +51,20 @@ export function viewAt(screen: Viewport, scale: number): Viewport {
 }
 
 /**
- * Clamp the camera inside the world.
+ * Keep the village on screen, loosely.
  *
- * When the world is narrower than the viewport the camera is centred rather
- * than pinned at zero, otherwise a small village sits in the top-left corner
- * with an empty half-screen beside it.
+ * The rule is only that the CENTRE of the viewport stays over the world: you
+ * can drag any part of the village to the middle of the screen, at any zoom,
+ * and the village can never be lost off-screen entirely.
+ *
+ * A strict clamp was here first — the viewport held inside the world, and a
+ * world narrower than the window pinned centred. It froze that axis: with the
+ * whole village fitting across, you could not move sideways at all, and had
+ * to zoom right in before dragging did anything.
  */
 export function clamp(cam: Camera, view: Viewport, world: World): Camera {
-  const clampAxis = (value: number, viewSize: number, worldSize: number) => {
-    if (worldSize <= viewSize) return (worldSize - viewSize) / 2;
-    return Math.min(Math.max(value, 0), worldSize - viewSize);
-  };
+  const clampAxis = (value: number, viewSize: number, worldSize: number) =>
+    Math.min(Math.max(value, -viewSize / 2), worldSize - viewSize / 2);
   return {
     x: clampAxis(cam.x, view.width, world.width),
     y: clampAxis(cam.y, view.height, world.height),

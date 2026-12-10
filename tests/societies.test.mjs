@@ -6,7 +6,15 @@ import os from 'node:os';
 
 import { validateRemoteUrl, git, isRepo, readRepoInfo, defaultBranchOf } from '../src/git/repo.mjs';
 import { createWorktree } from '../src/git/worktree.mjs';
-import { addSociety, removeSociety, looksLikeUrl } from '../src/model/societies.mjs';
+import {
+	addProject as addSociety,
+	removeProject,
+	removeSociety,
+	moveProject,
+	createSociety,
+	renameSociety,
+	looksLikeUrl,
+} from '../src/model/societies.mjs';
 import { checkPathBudget, resolveShortRoot, MAX_PATH } from '../src/git/roots.mjs';
 import { openDb } from '../src/store/db.mjs';
 
@@ -109,8 +117,12 @@ test('adding by path works and survives a reload', async () => {
 	const r = await addSociety(db, dir);
 	assert.equal(r.ok, true, r.error);
 	assert.equal(r.cloned, false);
+	assert.equal(db.projects().length, 1);
+	assert.equal(db.projects()[0].defaultBranch, 'main');
+	// The first project of an empty village creates its default society.
 	assert.equal(db.societies().length, 1);
-	assert.equal(db.societies()[0].defaultBranch, 'main');
+	assert.equal(db.societies()[0].name, 'Mon village');
+	assert.equal(r.societyId, db.societies()[0].id);
 });
 
 test('a plain local folder is initialised rather than refused', async () => {
@@ -121,7 +133,7 @@ test('a plain local folder is initialised rather than refused', async () => {
 	assert.equal(r.initialised, true, 'the caller must be told the disk was written to');
 	assert.equal(r.origin, null, 'no remote is needed to be a society');
 	assert.equal(await isRepo(dir), true);
-	assert.equal(db.societies()[0].defaultBranch, 'main');
+	assert.equal(db.projects()[0].defaultBranch, 'main');
 });
 
 /**
@@ -177,7 +189,7 @@ test('a subdirectory resolves to the same society, not a duplicate', async () =>
 	const again = await addSociety(db, path.join(dir, 'src', 'deep'));
 	assert.equal(again.ok, false);
 	assert.match(again.error, /déjà présent/);
-	assert.equal(db.societies().length, 1);
+	assert.equal(db.projects().length, 1);
 });
 
 test('the failure modes each produce a readable sentence', async () => {
@@ -206,19 +218,59 @@ test('an unreachable remote fails cleanly instead of hanging', async () => {
 	assert.ok(r.error.length < 220, 'error message should be a sentence, not a dump');
 });
 
-test('removing a society keeps the repository on disk', async () => {
+test('removing a project keeps the repository on disk', async () => {
 	const db = freshDb();
 	const dir = await makeRepo();
 	const added = await addSociety(db, dir);
-	const removed = removeSociety(db, added.id);
+	const removed = removeProject(db, added.id);
 	assert.equal(removed.ok, true);
-	assert.equal(db.societies().length, 0);
+	assert.equal(db.projects().length, 0);
 	assert.ok(fs.existsSync(dir), 'the working copy must never be deleted');
 	assert.ok(fs.existsSync(path.join(dir, 'README.md')));
 });
 
-test('removing an unknown society is an error, not a crash', () => {
+test('removing an unknown project or society is an error, not a crash', () => {
+	assert.equal(removeProject(freshDb(), 'nope').ok, false);
 	assert.equal(removeSociety(freshDb(), 'nope').ok, false);
+});
+
+test('a project goes into the society it is added to', async () => {
+	const db = freshDb();
+	const a = createSociety(db, 'uhike');
+	const b = createSociety(db, 'perso');
+	const r = await addSociety(db, await makeRepo(), { societyId: b.id });
+	assert.equal(r.ok, true, r.error);
+	assert.equal(db.project(r.id).societyId, b.id);
+	assert.equal(db.projectsOf(a.id).length, 0);
+
+	const unknown = await addSociety(db, await makeRepo(), { societyId: 'nope' });
+	assert.equal(unknown.ok, false);
+	assert.match(unknown.error, /société inconnue/);
+});
+
+test('a project is moved, and a society renamed', async () => {
+	const db = freshDb();
+	const a = createSociety(db, 'a');
+	const b = createSociety(db, 'b');
+	const r = await addSociety(db, await makeRepo(), { societyId: a.id });
+	assert.equal(moveProject(db, r.id, b.id).ok, true);
+	assert.equal(db.project(r.id).societyId, b.id);
+	assert.equal(renameSociety(db, b.id, '  Le back  ').name, 'Le back');
+	assert.equal(renameSociety(db, b.id, '   ').ok, false, 'an empty name is refused');
+	assert.equal(createSociety(db, '').ok, false);
+});
+
+test('a project or a society a mission works in cannot be removed', async () => {
+	const db = freshDb();
+	const r = await addSociety(db, await makeRepo());
+	db.addMission({ id: 'mi1', societyId: r.societyId, text: 'x', branch: 'village/x-abc123', dir: '/nowhere' });
+	db.addMissionProject({ missionId: 'mi1', projectId: r.id, folder: 'demo', worktreePath: '/nowhere/demo' });
+	assert.match(removeProject(db, r.id).error, /mission/);
+	assert.match(removeSociety(db, r.societyId).error, /mission/);
+	assert.match(moveProject(db, r.id, createSociety(db, 'b').id).error, /mission/);
+	db.removeMission('mi1');
+	assert.equal(removeSociety(db, r.societyId).ok, true);
+	assert.equal(db.projects().length, 0, 'its projects leave the village with it');
 });
 
 // ----------------------------------------------------------- path budget

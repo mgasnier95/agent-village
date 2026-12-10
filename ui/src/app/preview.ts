@@ -66,9 +66,9 @@ import { VillageService } from './village.service';
   `,
 })
 export class PreviewComponent implements OnInit {
-  /** Exactly one of the two: a manager previews its worktree, a society its repo. */
+  /** Exactly one of the two: a manager previews its worktree, a project its repo. */
   readonly managerId = input<string | null>(null);
-  readonly societyId = input<string | null>(null);
+  readonly projectId = input<string | null>(null);
 
   private readonly village = inject(VillageService);
 
@@ -82,8 +82,8 @@ export class PreviewComponent implements OnInit {
   readonly key = computed(() => {
     const m = this.managerId();
     if (m) return m;
-    const s = this.societyId();
-    return s ? `soc:${s}` : '';
+    const p = this.projectId();
+    return p ? `proj:${p}` : '';
   });
 
   readonly preview = computed<Preview | null>(() => this.village.previews()[this.key()] ?? null);
@@ -149,9 +149,9 @@ export class PreviewComponent implements OnInit {
     }
   }
 
-  private target(): { managerId?: string; societyId?: string } {
+  private target(): { managerId?: string; projectId?: string } {
     const m = this.managerId();
-    return m ? { managerId: m } : { societyId: this.societyId() ?? '' };
+    return m ? { managerId: m } : { projectId: this.projectId() ?? '' };
   }
 
   async start(): Promise<void> {

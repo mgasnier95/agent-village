@@ -133,62 +133,92 @@ test('on Windows the drive letter case does not make two different paths', (t) =
 
 // ---------------------------------------------------------------------- store
 
-test('the store round-trips societies and managers', () => {
-	const db = openDb(path.join(scratch(), 'v.db'));
-	db.addSociety({ id: 's1', name: 'demo', repoPath: 'C:/work/demo', defaultBranch: 'main' });
-	assert.equal(db.societies().length, 1);
-	assert.equal(db.societyByPath('C:/work/demo').name, 'demo');
+/** A society with one project and one mission, the smallest full shape. */
+function seed(db, { soc = 's1', proj = 'p1', repo = 'C:/work/demo' } = {}) {
+	db.addSociety({ id: soc, name: `soc ${soc}` });
+	db.addProject({ id: proj, societyId: soc, name: 'demo', repoPath: repo, defaultBranch: 'main' });
+}
 
+test('the store round-trips societies, projects, missions and members', () => {
+	const db = openDb(path.join(scratch(), 'v.db'));
+	seed(db);
+	assert.equal(db.societies().length, 1);
+	assert.equal(db.projectByPath('C:/work/demo').name, 'demo');
+	assert.equal(db.projectsOf('s1').length, 1);
+
+	db.addMission({ id: 'mi1', societyId: 's1', text: 'do a thing', branch: 'village/thing-abc123', dir: 'C:/av/m/mi1' });
+	db.addMissionProject({ missionId: 'mi1', projectId: 'p1', folder: 'demo', worktreePath: 'C:/av/m/mi1/demo' });
 	db.addManager({
 		id: 'm1',
-		societyId: 's1',
+		missionId: 'mi1',
+		role: 'manager',
 		mission: 'do a thing',
 		sessionId: 'uuid-1',
-		worktreePath: 'C:/av/s1/m1',
+		worktreePath: 'C:/av/m/mi1',
 		branch: 'village/thing-abc123',
 		state: 'preparing',
 	});
-	assert.equal(db.managersOf('s1').length, 1);
+	db.addManager({
+		id: 'd1',
+		missionId: 'mi1',
+		role: 'dev',
+		projectId: 'p1',
+		mission: 'dev demo',
+		sessionId: 'uuid-2',
+		worktreePath: 'C:/av/m/mi1/demo',
+		branch: 'village/thing-abc123',
+	});
+	assert.equal(db.managersOf('s1').length, 2);
+	assert.equal(db.membersOf('mi1').find((m) => m.id === 'd1').role, 'dev');
+	assert.equal(db.manager('d1').societyId, 's1', 'a member knows its society through its mission');
 	db.updateManager('m1', { state: 'working', pid: 42 });
-	assert.equal(db.managersOf('s1')[0].state, 'working');
-	assert.equal(db.managersOf('s1')[0].pid, 42);
+	assert.equal(db.manager('m1').state, 'working');
+	assert.equal(db.manager('m1').pid, 42);
+	assert.deepEqual(db.missionsUsing('p1'), ['mi1']);
 
-	// Cascade: dropping a society must not leave orphan managers behind.
+	// Cascade: dropping a society must not leave orphan projects or members.
 	db.removeSociety('s1');
 	assert.equal(db.managers().length, 0);
+	assert.equal(db.projects().length, 0);
+	assert.equal(db.missions().length, 0);
 	db.close();
 });
 
 /*
- * A society picks the handful of subagent templates that make sense for its
- * repository, so hiring offers a short list instead of the whole library — an
- * Angular expert has no business being proposed on a Rust project.
+ * A society's selection goes to its MANAGERS; a project's to the DEVS working
+ * in it. An Angular expert has no business being proposed on a Rust back.
  */
-test('a society keeps its own selection of subagent templates', () => {
+test('society and project selections are kept apart', () => {
 	const db = openDb(path.join(scratch(), 'v.db'));
-	db.addSociety({ id: 's1', name: 'a', repoPath: 'C:/work/a', defaultBranch: 'main' });
-	db.addSociety({ id: 's2', name: 'b', repoPath: 'C:/work/b', defaultBranch: 'main' });
+	seed(db);
+	db.addProject({ id: 'p2', societyId: 's1', name: 'back', repoPath: 'C:/work/back', defaultBranch: 'main' });
 
 	assert.deepEqual(db.societyAgents('s1'), [], 'aucune affectation au départ');
-
 	db.setSocietyAgents('s1', ['relecteur', 'archi']);
+	db.setProjectAgents('p1', ['angular']);
+	db.setProjectSkills('p1', ['deploiement', 'a11y']);
 	assert.deepEqual(db.societyAgents('s1'), ['archi', 'relecteur'], 'triés');
-	assert.deepEqual(db.societyAgents('s2'), [], 'les sociétés ne partagent rien');
+	assert.deepEqual(db.projectAgents('p1'), ['angular']);
+	assert.deepEqual(db.projectSkills('p1'), ['a11y', 'deploiement']);
+	assert.deepEqual(db.projectAgents('p2'), [], 'les projets ne partagent rien');
 
 	// The UI sends the set it wants, so saving replaces rather than merges.
-	db.setSocietyAgents('s1', ['archi']);
-	assert.deepEqual(db.societyAgents('s1'), ['archi']);
+	db.setProjectAgents('p1', []);
+	assert.deepEqual(db.projectAgents('p1'), []);
 
-	// The library stays global: removing a society drops only its selection.
-	db.removeSociety('s1');
-	assert.deepEqual(db.societyAgents('s1'), []);
+	const w = buildWorld({ db });
+	assert.deepEqual(w.societies[0].agents, ['archi', 'relecteur']);
+	assert.deepEqual(w.societies[0].projects.find((p) => p.id === 'p1').skills, ['a11y', 'deploiement']);
+
+	db.removeProject('p1');
+	assert.deepEqual(db.projectSkills('p1'), [], 'a removed project takes its selection with it');
 	db.close();
 });
 
 test('the same template can serve several societies', () => {
 	const db = openDb(path.join(scratch(), 'v.db'));
-	db.addSociety({ id: 's1', name: 'a', repoPath: 'C:/work/a', defaultBranch: 'main' });
-	db.addSociety({ id: 's2', name: 'b', repoPath: 'C:/work/b', defaultBranch: 'main' });
+	db.addSociety({ id: 's1', name: 'a' });
+	db.addSociety({ id: 's2', name: 'b' });
 	db.setSocietyAgents('s1', ['partage']);
 	db.setSocietyAgents('s2', ['partage']);
 	assert.deepEqual(db.societyAgents('s1'), ['partage']);
@@ -196,55 +226,69 @@ test('the same template can serve several societies', () => {
 	db.close();
 });
 
-test('the world carries each society’s selection, so the hire form can be short', () => {
+test('a project belongs to one society only: a duplicate repo path is rejected', () => {
 	const db = openDb(path.join(scratch(), 'v.db'));
-	db.addSociety({ id: 's1', name: 'demo', repoPath: 'C:/work/demo', defaultBranch: 'main' });
-	db.setSocietyAgents('s1', ['relecteur']);
-	const w = buildWorld({ db });
-	assert.deepEqual(w.societies[0].agents, ['relecteur']);
+	seed(db, { repo: 'C:/work/x' });
+	db.addSociety({ id: 's2', name: 'b' });
+	assert.throws(() =>
+		db.addProject({ id: 'p2', societyId: 's2', name: 'b', repoPath: 'C:/work/x', defaultBranch: 'main' }),
+	);
 	db.close();
 });
 
 /*
- * Skills are selected the same way and stored in their own table. The point of
- * two tables rather than one with a kind column is exactly this: assigning a
- * skill must not be able to show up as a subagent, or the hire form would offer
- * to give a manager a colleague that does not exist.
+ * The one-repository model, migrated. Ids are kept on purpose: an old society
+ * id names the pool's directory on disk, an old manager id names its PTY.
  */
-test('a society keeps its skills separately from its subagents', () => {
-	const db = openDb(path.join(scratch(), 'v.db'));
-	db.addSociety({ id: 's1', name: 'a', repoPath: 'C:/work/a', defaultBranch: 'main' });
-	db.addSociety({ id: 's2', name: 'b', repoPath: 'C:/work/b', defaultBranch: 'main' });
+test('a database from the one-repository model migrates without losing anything', async () => {
+	const file = path.join(scratch(), 'old.db');
+	const { DatabaseSync } = await import('node:sqlite');
+	const old = new DatabaseSync(file);
+	old.exec(`
+		CREATE TABLE societies (id TEXT PRIMARY KEY, name TEXT NOT NULL, repo_path TEXT NOT NULL UNIQUE,
+		  origin TEXT, default_branch TEXT NOT NULL, created_at INTEGER NOT NULL);
+		CREATE TABLE managers (id TEXT PRIMARY KEY, society_id TEXT NOT NULL REFERENCES societies(id) ON DELETE CASCADE,
+		  mission TEXT NOT NULL, session_id TEXT NOT NULL UNIQUE, worktree_path TEXT NOT NULL, branch TEXT NOT NULL,
+		  pid INTEGER, state TEXT NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER);
+		CREATE TABLE society_agents (society_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (society_id, name));
+		CREATE TABLE society_skills (society_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (society_id, name));
+		INSERT INTO societies VALUES ('front01', 'front', '/w/front', NULL, 'main', 1);
+		INSERT INTO societies VALUES ('back001', 'back', '/w/back', 'git@x:y.git', 'develop', 2);
+		INSERT INTO managers VALUES ('mgr001', 'front01', 'le login', 'sess-1', '/av/w/front01/mgr001', 'village/login-abc', NULL, 'idle', 3, NULL);
+		INSERT INTO society_agents VALUES ('front01', 'angular');
+		INSERT INTO society_skills VALUES ('back001', 'deploiement');
+	`);
+	old.close();
 
-	db.setSocietyAgents('s1', ['relecteur']);
-	db.setSocietySkills('s1', ['deploiement', 'revue-securite']);
+	const db = openDb(file);
+	assert.equal(db.migration.migrated, true);
+	const societies = db.societies();
+	assert.equal(societies.length, 1, 'every old repository lands in one default society');
+	assert.equal(societies[0].name, 'Mon village');
 
-	assert.deepEqual(db.societySkills('s1'), ['deploiement', 'revue-securite'], 'triés');
-	assert.deepEqual(db.societyAgents('s1'), ['relecteur'], 'les deux listes ne se mélangent pas');
-	assert.deepEqual(db.societySkills('s2'), []);
+	const projects = db.projects();
+	assert.deepEqual(projects.map((p) => p.id).sort(), ['back001', 'front01'], 'ids are kept');
+	assert.equal(db.project('back001').defaultBranch, 'develop');
+	assert.equal(db.project('back001').origin, 'git@x:y.git');
+	assert.deepEqual(db.projectAgents('front01'), ['angular']);
+	assert.deepEqual(db.projectSkills('back001'), ['deploiement']);
 
-	// Replaces rather than merges, like the other selection.
-	db.setSocietySkills('s1', ['revue-securite']);
-	assert.deepEqual(db.societySkills('s1'), ['revue-securite']);
-
-	// And the world carries it, so the hire form can offer a short list.
-	const w = buildWorld({ db });
-	assert.deepEqual(w.societies[0].skills, ['revue-securite']);
-	assert.deepEqual(w.societies[0].agents, ['relecteur']);
-
-	// Removing a society drops its skills with it; the library stays global.
-	db.removeSociety('s1');
-	assert.deepEqual(db.societySkills('s1'), []);
+	const m = db.manager('mgr001');
+	assert.ok(m, 'the old manager survives');
+	assert.equal(m.role, 'manager');
+	assert.equal(m.projectId, 'front01', 'a legacy manager codes in its one project');
+	assert.equal(m.sessionId, 'sess-1');
+	const mission = db.mission(m.missionId);
+	assert.equal(mission.legacy, true);
+	assert.equal(mission.dir, '/av/w/front01/mgr001', 'its directory is its worktree');
+	assert.equal(db.missionProjects(mission.id)[0].projectId, 'front01');
 	db.close();
-});
 
-test('a duplicate repo path is rejected', () => {
-	const db = openDb(path.join(scratch(), 'v.db'));
-	db.addSociety({ id: 's1', name: 'a', repoPath: 'C:/work/x', defaultBranch: 'main' });
-	assert.throws(() =>
-		db.addSociety({ id: 's2', name: 'b', repoPath: 'C:/work/x', defaultBranch: 'main' }),
-	);
-	db.close();
+	// Opening again is a no-op: the migration runs once.
+	const again = openDb(file);
+	assert.equal(again.migration.migrated, false);
+	assert.equal(again.projects().length, 2);
+	again.close();
 });
 
 // ---------------------------------------------------------------------- world
@@ -293,10 +337,54 @@ test('a session the app did not start is not projected at all', () => {
 
 test('a society with no manager still appears — that is where hiring starts', () => {
 	const db = openDb(path.join(scratch(), 'v.db'));
-	db.addSociety({ id: 's1', name: 'demo', repoPath: 'C:/work/demo', defaultBranch: 'main' });
+	db.addSociety({ id: 's1', name: 'demo' });
+	db.addProject({ id: 'p1', societyId: 's1', name: 'demo', repoPath: 'C:/work/demo', defaultBranch: 'main' });
 	const w = buildWorld({ db });
 	assert.equal(w.societies.length, 1);
 	assert.equal(w.societies[0].managers.length, 0);
+	assert.equal(w.societies[0].projects.length, 1);
+	db.close();
+});
+
+/*
+ * A hire places worktrees for tens of seconds before Claude writes a line.
+ * The member is on screen anyway, `preparing` — and with its role, so a dev
+ * lands in its project's building from the first frame.
+ */
+test('a member with no transcript yet is projected while it is being prepared', () => {
+	const db = openDb(path.join(scratch(), 'v.db'));
+	db.addSociety({ id: 's1', name: 'demo' });
+	db.addProject({ id: 'p1', societyId: 's1', name: 'front', repoPath: 'C:/work/front', defaultBranch: 'main' });
+	db.addMission({ id: 'mi1', societyId: 's1', text: 'login', branch: 'village/login-abc123', dir: 'C:/av/m/mi1' });
+	db.addMissionProject({ missionId: 'mi1', projectId: 'p1', folder: 'front', worktreePath: 'C:/av/m/mi1/front' });
+	db.addManager({ id: 'd1', missionId: 'mi1', role: 'dev', projectId: 'p1', mission: 'dev front', sessionId: 'none-1', worktreePath: 'C:/av/m/mi1/front', branch: 'village/login-abc123', state: 'preparing' });
+	const w = buildWorld({ db, livePtys: new Set() });
+	const d = w.societies[0].managers[0];
+	assert.equal(d.state, 'preparing');
+	assert.equal(d.role, 'dev');
+	assert.equal(d.folder, 'front');
+	assert.equal(d.projectName, 'front');
+	assert.equal(w.societies[0].missions[0].projects[0].folder, 'front');
+	db.close();
+});
+
+/*
+ * A session that quit before writing a line (the trust prompt answered "No")
+ * is idle with no transcript. It stays on screen, as an orphan to wake:
+ * hiding it made a stopped manager look fired.
+ */
+test('a stopped member with no transcript stays on screen as an orphan', () => {
+	const db = openDb(path.join(scratch(), 'v.db'));
+	db.addSociety({ id: 's1', name: 'demo' });
+	db.addProject({ id: 'p1', societyId: 's1', name: 'front', repoPath: 'C:/work/front', defaultBranch: 'main' });
+	db.addMission({ id: 'mi1', societyId: 's1', text: 'login', branch: 'village/login-abc123', dir: 'C:/av/m/mi1' });
+	db.addMissionProject({ missionId: 'mi1', projectId: 'p1', folder: 'front', worktreePath: 'C:/av/m/mi1/front' });
+	db.addManager({ id: 'm1', missionId: 'mi1', role: 'manager', mission: 'login', sessionId: 'none-2', worktreePath: 'C:/av/m/mi1', branch: 'village/login-abc123', state: 'idle' });
+	const w = buildWorld({ db, livePtys: new Set() });
+	const m = w.societies[0].managers[0];
+	assert.equal(m.id, 'm1');
+	assert.equal(m.state, 'orphan');
+	assert.equal(m.driveable, true);
 	db.close();
 });
 

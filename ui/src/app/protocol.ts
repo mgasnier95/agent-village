@@ -46,8 +46,24 @@ export interface Subagent {
   blocker: Blocker | null;
 }
 
+/**
+ * A member of a mission (rfc-societes-multi-projets §2).
+ *
+ * `manager` coordinates a mission from its root, or — legacy, `projectId`
+ * set — codes in its one project as before. `dev` works in one project of a
+ * mission. Both are driven the same way: a session in a directory.
+ */
+export type Role = 'manager' | 'dev';
+
 export interface Manager {
   id: string;
+  role: Role;
+  missionId: string;
+  /** The project a dev (or a legacy manager) works in; null for a coordinator. */
+  projectId: string | null;
+  projectName: string | null;
+  /** Its folder inside the mission directory, e.g. `front`. */
+  folder: string | null;
   sessionId: string;
   title: string | null;
   mission: string | null;
@@ -58,24 +74,71 @@ export interface Manager {
   action: string | null;
   ageMs: number;
   blocker: Blocker | null;
+  /** The last turn has ended: what the relay tells the manager about. */
+  turnEnded?: boolean;
+  /** Its whole mission has finished: every member done, nobody blocked. */
+  missionDone?: boolean;
+  lastText?: string | null;
   color: string;
   /** False for sessions started outside the app: readable, not driveable. */
   driveable: boolean;
   subagents: Subagent[];
 }
 
+/** One git repository. It belongs to exactly one society. */
+export interface Project {
+  id: string;
+  name: string;
+  repoPath: string;
+  origin: string | null;
+  defaultBranch: string;
+  /** Procedures its devs follow, on top of the society's (free text). */
+  rules: string;
+  /** Procedures from the library its devs follow, by id. */
+  procedures?: string[];
+  /** What this project's devs are hired with. */
+  agents: string[];
+  skills: string[];
+}
+
+export interface MissionProject {
+  projectId: string;
+  folder: string;
+  name: string;
+  worktreePath: string;
+}
+
+/** One branch name, one directory, a worktree per project it spans. */
+export interface Mission {
+  id: string;
+  /** Its short name; empty for missions created before titles existed. */
+  title?: string;
+  /** The whole brief the manager started from. */
+  text: string;
+  branch: string;
+  dir: string;
+  /** Migrated from the one-repository model: one project, no devs. */
+  legacy: boolean;
+  projects: MissionProject[];
+}
+
+/** A named group of projects, and the missions run across them. */
 export interface Society {
   id: string;
   name: string;
-  repoPath: string | null;
-  origin: string | null;
-  defaultBranch: string | null;
   /** False for the read-only buckets that group external sessions. */
   managed: boolean;
-  /** Subagent templates this society hires with — a subset of the library. */
+  /** Procedures every agent of the society follows (free text). */
+  rules?: string;
+  /** Procedures from the library every agent follows, by id. */
+  procedures?: string[];
+  /** Subagent templates this society's MANAGERS are hired with. */
   agents?: string[];
-  /** Skills this society hires with, chosen the same way. */
+  /** Skills its managers are hired with, chosen the same way. */
   skills?: string[];
+  projects: Project[];
+  missions: Mission[];
+  /** Every member, managers and devs alike, each with its role. */
   managers: Manager[];
 }
 
@@ -114,18 +177,36 @@ export interface Renderable {
 export type OutboundMessage =
   | { type: 'ping' }
   | { type: 'society:list' }
-  | { type: 'society:add'; target: string }
-  | { type: 'society:pick' }
+  | { type: 'society:create'; name: string }
+  | { type: 'society:rename'; id: string; name: string }
   | { type: 'society:remove'; id: string }
   | { type: 'society:setAgents'; societyId: string; names: string[] }
   | { type: 'society:setSkills'; societyId: string; names: string[] }
+  | { type: 'society:setRules'; societyId: string; rules: string; procedures?: string[] }
+  | { type: 'project:setRules'; projectId: string; rules: string; procedures?: string[] }
+  | { type: 'procedure:list' }
+  | { type: 'procedure:save'; procedure: Procedure }
+  | { type: 'procedure:remove'; id: string }
+  | { type: 'project:add'; target: string; societyId?: string }
+  | { type: 'project:pick' }
+  | { type: 'project:remove'; id: string }
+  | { type: 'project:move'; id: string; societyId: string }
+  | { type: 'project:setAgents'; projectId: string; names: string[] }
+  | { type: 'project:setSkills'; projectId: string; names: string[] }
   | {
       type: 'manager:hire';
       societyId: string;
+      projectIds: string[];
       mission: string;
+      title?: string;
+      /** An existing branch to work on; empty for a new one. */
+      branch?: string;
+      /** Staged uploads, by id: they move into the mission's folder. */
+      attachments?: string[];
       agents?: string[];
       skills?: string[];
     }
+  | { type: 'dev:hire'; missionId: string; projectId: string; task?: string }
   | { type: 'manager:agents'; managerId: string }
   | { type: 'manager:agentAdd'; managerId: string; name: string }
   | { type: 'manager:agentRemove'; managerId: string; name: string }
@@ -137,27 +218,64 @@ export type OutboundMessage =
   | { type: 'agent:get'; name: string }
   | { type: 'agent:save'; agent: AgentTemplate }
   | { type: 'agent:remove'; name: string }
-  | { type: 'agent:discover'; societyId: string }
-  | { type: 'agent:import'; societyId: string; names: string[] }
+  | { type: 'agent:discover'; projectId: string }
+  | { type: 'agent:import'; projectId: string; names: string[] }
   | { type: 'skill:list' }
   | { type: 'skill:get'; name: string }
   | { type: 'skill:save'; skill: SkillTemplate }
   | { type: 'skill:remove'; name: string }
-  | { type: 'skill:discover'; societyId: string }
-  | { type: 'skill:import'; societyId: string; names: string[] }
+  | { type: 'skill:discover'; projectId: string }
+  | { type: 'skill:discover'; source: 'user' }
+  | { type: 'skill:import'; projectId: string; names: string[] }
+  | { type: 'skill:import'; source: 'user'; names: string[] }
   | { type: 'manager:stop'; managerId: string }
   | { type: 'manager:wake'; managerId: string }
   | { type: 'manager:summary'; managerId: string }
   | { type: 'manager:changes'; managerId: string }
-  | { type: 'manager:tree'; managerId: string }
-  | { type: 'manager:fileDiff'; managerId: string; path: string }
-  | { type: 'manager:dismiss'; managerId: string; force?: boolean }
-  | { type: 'preview:start'; managerId?: string; societyId?: string }
-  | { type: 'preview:stop'; managerId?: string; societyId?: string }
-  | { type: 'preview:status'; managerId?: string; societyId?: string }
+  | { type: 'manager:tree'; managerId: string; range?: DiffRange }
+  | { type: 'manager:fileDiff'; managerId: string; path: string; full?: boolean; range?: DiffRange }
+  | { type: 'manager:commits'; managerId: string }
+  | { type: 'manager:readFile'; managerId: string; path: string }
+  | { type: 'manager:writeFile'; managerId: string; path: string; content: string; hash: string }
+  | { type: 'delivery:status'; managerId: string }
+  | { type: 'delivery:proposeCommit'; managerId: string }
+  | { type: 'delivery:commit'; managerId: string; key: string; title: string; body?: string }
+  | { type: 'delivery:proposePr'; managerId: string; key: string }
+  | { type: 'delivery:createPr'; managerId: string; key: string; title: string; body: string }
+  | { type: 'manager:dismiss'; managerId: string; force?: boolean; withDevs?: boolean }
+  | { type: 'mission:rename'; missionId: string; title: string }
+  | { type: 'attachment:discard'; id: string }
+  | { type: 'branches:list'; projectIds: string[]; fetch?: boolean }
+  | { type: 'tickets:status' }
+  | { type: 'tickets:list' }
+  | { type: 'tickets:detail'; ref: string }
+  | { type: 'tickets:disconnect' }
+  | {
+      type: 'tickets:connect';
+      provider: TicketProvider;
+      site: string;
+      project?: string;
+      email?: string;
+      token: string;
+    }
+  | { type: 'preview:start'; managerId?: string; projectId?: string }
+  | { type: 'preview:stop'; managerId?: string; projectId?: string }
+  | { type: 'preview:status'; managerId?: string; projectId?: string }
   | { type: 'preview:list' }
-  | { type: 'open:path'; managerId?: string; societyId?: string; mode?: 'files' | 'editor' }
+  | { type: 'open:path'; managerId?: string; projectId?: string; missionId?: string; mode?: OpenMode }
   | { type: 'open:tools' }
+  | { type: 'history:list'; societyId: string }
+  | { type: 'history:refresh'; id: string }
+  | { type: 'history:remove'; id: string }
+  | { type: 'history:relaunch'; id: string }
+  | {
+      type: 'mission:proposeBranch';
+      societyId: string;
+      projectIds: string[];
+      title: string;
+      text: string;
+      ticket: { key: string; title: string; type: string } | null;
+    }
   | { type: 'shell:open'; managerId: string }
   | { type: 'shell:close'; managerId: string }
   | { type: 'pty:input'; managerId: string; data: string }
@@ -199,8 +317,80 @@ export interface SkillTemplate {
   files?: string[];
 }
 
+/**
+ * A procedure from the library: rules the agents follow at all times, put
+ * into their system prompt — unlike a skill, opened only when it fits.
+ */
+export interface Procedure {
+  /** Absent until it is saved. */
+  id?: string;
+  name: string;
+  /** What it is for, in a line: shown where it is chosen. */
+  description: string;
+  body: string;
+  updatedAt?: number;
+  /** Who follows it: society and project ids. */
+  usedBy?: { societies: string[]; projects: string[] };
+}
+
+export interface ProcedureListReply extends Reply {
+  procedures?: Procedure[];
+  procedure?: Procedure;
+}
+
 export interface SkillListReply extends Reply {
   skills?: SkillTemplate[];
+}
+
+// ----------------------------------------------------------------- branches
+
+/** A branch a mission could start on, and the projects that already have it. */
+export interface BranchOption {
+  name: string;
+  /** Last commit, in ms. */
+  date: number;
+  subject: string;
+  projects: { id: string; name: string; local: boolean; remote: string | null }[];
+  /** Worktrees that already have it open: git will not open it twice. */
+  inUse: { project: string; path: string }[];
+}
+
+export interface BranchesReply extends Reply {
+  branches?: BranchOption[];
+  errors?: string[];
+}
+
+// ------------------------------------------------------------------ tickets
+
+export type TicketProvider = 'azure' | 'jira';
+/** Three columns every tracker maps to. */
+export type TicketStage = 'todo' | 'doing' | 'review' | 'done';
+
+/** One ticket, the same shape whether it came from Azure DevOps or Jira. */
+export interface Ticket {
+  id: string;
+  /** `#123` on Azure, `APP-12` on Jira. */
+  key: string;
+  title: string;
+  type: string;
+  state: string;
+  stage: TicketStage;
+  priority: string | null;
+  project: string;
+  sprint: string | null;
+  updated: string | null;
+  url: string;
+}
+
+/** What the page knows of the connection: never the token. */
+export interface TicketsReply extends Reply {
+  connected?: boolean;
+  provider?: TicketProvider;
+  site?: string;
+  project?: string | null;
+  email?: string | null;
+  user?: string | null;
+  tickets?: Ticket[];
 }
 
 /** Every reply carries `ok`; the rest depends on the message. */
@@ -228,6 +418,15 @@ export interface DismissReply extends Reply {
   needsConfirm?: boolean;
   reason?: 'dirty' | 'unmerged';
   count?: number;
+  /** One line per project at stake, when a whole mission would close. */
+  details?: string[];
+  missionClosed?: boolean;
+}
+
+export interface HireReply extends Reply {
+  missionId?: string;
+  managerId?: string;
+  devId?: string;
 }
 
 /** `U` is untracked — a file git has never seen, so no diff mentions it. */
@@ -255,12 +454,92 @@ export interface TreeFile {
   deletions?: number | null;
 }
 
+/** An open pull request of a branch, as `gh pr view` gives it. */
+export interface PullRequestRef {
+  number: number;
+  url: string;
+  state: string;
+  title: string;
+}
+
+/** One project a member delivers (src/model/delivery.mjs). */
+export interface DeliveryProject {
+  key: string;
+  folder: string;
+  name: string;
+  base: string;
+  branch: string;
+  /** Files a commit would take now. */
+  pending: string[];
+  /** Commits on the branch that the base does not have. */
+  ahead: number;
+  pr: PullRequestRef | null;
+  missing?: boolean;
+}
+
+export interface DeliveryStatusReply extends Reply {
+  projects?: DeliveryProject[];
+}
+
+export interface CommitProposal {
+  key: string;
+  name: string;
+  folder: string;
+  files: string[];
+  stat: string;
+  title: string;
+  body: string;
+  /** Set when Claude could not propose and the title is a default. */
+  warning: string;
+}
+
+export interface CommitProposalReply extends Reply {
+  proposals?: CommitProposal[];
+}
+
+export interface CommitReply extends Reply {
+  key?: string;
+  sha?: string;
+}
+
+export interface PrProposalReply extends Reply {
+  key?: string;
+  name?: string;
+  branch?: string;
+  base?: string;
+  title?: string;
+  body?: string;
+  pr?: PullRequestRef | null;
+}
+
+export interface PrCreateReply extends Reply {
+  key?: string;
+  url?: string;
+  updated?: boolean;
+}
+
 export interface TreeReply extends Reply {
   base?: string;
   branch?: string;
   files?: TreeFile[];
   truncated?: boolean;
   total?: number;
+}
+
+/** Which slice of a branch a diff shows. */
+export type DiffRange = 'all' | 'committed' | 'uncommitted' | `commit:${string}`;
+
+export interface BranchCommit {
+  sha: string;
+  short: string;
+  date: string;
+  subject: string;
+  /** The project's folder, in a mission of several projects. */
+  folder: string;
+}
+
+export interface CommitsReply extends Reply {
+  commits?: BranchCommit[];
 }
 
 export interface FileDiffReply extends Reply {
@@ -271,6 +550,13 @@ export interface FileDiffReply extends Reply {
   size?: number;
 }
 
+/** A worktree file's text, and the hash a save must still match. */
+export interface ReadFileReply extends Reply {
+  path?: string;
+  content?: string;
+  hash?: string;
+}
+
 export interface AttachReply extends Reply {
   buffer?: string;
   live?: boolean;
@@ -278,6 +564,8 @@ export interface AttachReply extends Reply {
 
 export interface AddSocietyReply extends Reply {
   name?: string;
+  /** The society the project landed in. */
+  societyName?: string;
   cloned?: boolean;
   /** The folder was not a repository and the daemon made it one. */
   initialised?: boolean;
@@ -331,4 +619,28 @@ export interface Preview {
 export interface PreviewReply extends Reply {
   preview?: Preview | null;
   already?: boolean;
+}
+
+/** Where a folder is opened: the file manager, or one of the editors found. */
+export type OpenMode = 'files' | 'editor' | 'vscode' | 'rider';
+
+/** An editor the daemon found on this machine. */
+export interface EditorInfo {
+  id: 'vscode' | 'rider';
+  name: string;
+}
+
+/** A finished mission, kept to be read and picked up again. */
+export interface HistoryEntry {
+  id: string;
+  societyId: string;
+  title: string;
+  text: string;
+  branch: string;
+  projects: { projectId: string; name: string; folder: string }[];
+  prs: { project: string; number: number; url: string; state: string; title: string }[];
+  members: { role: string; label: string; project: string | null; report: string; transcript: string | null }[];
+  transcriptsDir: string | null;
+  createdAt: number | null;
+  closedAt: number;
 }
